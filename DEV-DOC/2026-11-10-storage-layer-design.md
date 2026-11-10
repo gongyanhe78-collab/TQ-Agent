@@ -465,8 +465,10 @@ python scripts/verify_pdf_build.py "resource/山西省2025年1月天气过程总
 
 详细核对结果见 `DEV-DOC/2026-11-10-builder-january-pdf-verification.md`。
 
-当前未完成项：
-- 其余 6 份 PDF 尚未构建；
-- 图片提取、图注绑定、SeaweedFS 上传与 `image_disaster` 回写尚未实现；
-- `metric_review` 表已建，但尚未自动生成复核清单；
-- 1 月 PDF 的少量指标仍存在统计口径重叠，需要后续人工复核。
+当前状态（2026-11-11）：
+- 7 份 PDF 已全部构建完成；
+- 24 个过程、166 个文本块、166 个 Milvus 向量、204 张图片、445 条图片-灾种映射已入库；
+- 图片切分、图注绑定、SeaweedFS 上传与 `image_disaster` 回写已实现；
+- 仍待完成：`case_embedding` 个例级向量、`metric_review` 自动复核清单、少量图片类型与指标口径的人工复核。
+
+全量核对结果见 `DEV-DOC/2026-11-11-full-build-verification.md`。

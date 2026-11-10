@@ -27,6 +27,7 @@ from app.storage.postgres.case_repository import (
 )
 
 from .embedding import DashScopeEmbeddingClient
+from .images import build_images_for_pdf
 from .pdf_reader import read_pdf_document
 
 
@@ -78,6 +79,8 @@ def build_pdf(
         )
         vector_count = insert_chunk_vectors(settings, chunks, embeddings)
         update_build_task(settings, task_id, "vector_done", case_count=len(cases))
+        image_result = build_images_for_pdf(path, document.pages, cases, settings)
+        update_build_task(settings, task_id, "minio_done", case_count=len(cases))
         update_build_task(settings, task_id, "done", case_count=len(cases))
 
         return {
@@ -87,6 +90,9 @@ def build_pdf(
             "case_count": len(cases),
             "chunk_count": len(chunks),
             "vector_count": vector_count,
+            "image_count": image_result["image_count"],
+            "image_disaster_count": image_result["image_disaster_count"],
+            "images": image_result["figures"],
             "cases": _case_summaries(cases),
             "inserts": inserts,
             "unresolved": _unresolved(inserts),

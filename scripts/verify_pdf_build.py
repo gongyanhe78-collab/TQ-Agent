@@ -66,6 +66,24 @@ def main() -> int:
             """,
             (pdf_path.name,),
         ).fetchone()[0]
+        image_stats = connection.execute(
+            """
+            SELECT count(*),
+                   count(*) FILTER (WHERE caption IS NOT NULL AND caption <> ''),
+                   count(*) FILTER (WHERE case_id IS NULL)
+            FROM image_metadata WHERE source_pdf = %s
+            """,
+            (pdf_path.name,),
+        ).fetchone()
+        image_disaster_count = connection.execute(
+            """
+            SELECT count(*)
+            FROM image_disaster d
+            JOIN image_metadata i ON i.image_id = d.image_id
+            WHERE i.source_pdf = %s
+            """,
+            (pdf_path.name,),
+        ).fetchone()[0]
 
     case_codes = [row[0] for row in db_cases]
     client = build_milvus_client(settings)
@@ -113,6 +131,10 @@ def main() -> int:
             )
         ),
         "noise_metric_count": noise_count,
+        "image_count": image_stats[0],
+        "image_caption_count": image_stats[1],
+        "monthly_image_count": image_stats[2],
+        "image_disaster_count": image_disaster_count,
     }
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0 if result["case_match"] and result["chunk_count_match"] else 1

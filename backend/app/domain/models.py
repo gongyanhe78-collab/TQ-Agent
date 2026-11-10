@@ -202,6 +202,7 @@ class ImageMetadata:
         image_id: 图件标识，入库时生成。
         chunk_id: 关联文本分块（可选）。
         minio_bucket / minio_object: MinIO 桶名与对象键，入库时生成。
+        disaster_names: 图片关联的灾种名列表，用于写入 image_disaster。
     """
 
     image_type: str
@@ -213,6 +214,7 @@ class ImageMetadata:
     chunk_id: Optional[str] = None
     minio_bucket: Optional[str] = None
     minio_object: Optional[str] = None
+    disaster_names: list[str] = field(default_factory=list)
 
 
 @dataclass

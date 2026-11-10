@@ -1,6 +1,9 @@
 # 重建版后端依赖（按阶段逐步补充）
 python-dotenv==1.2.3
 pypdf==6.19.0
+pdfplumber==0.11.7
+pypdfium2==5.13.0
+Pillow==12.3.0
 requests==2.34.2
 minio==7.2.20
 SQLAlchemy==2.0.36
