@@ -75,7 +75,7 @@
 
 ## 4. 存储配置清单（.env 补齐方案）
 
-当前 `.env`（32 行）已有：`DASHSCOPE_*`、`VECTOR_BACKEND=milvus`、`MILVUS_URI=http://milvus:19530`、`WEB_SEARCH_*`、`MODEL_*`。
+当前 `.env` 已有：`DASHSCOPE_*`、`VECTOR_BACKEND=milvus`、`MILVUS_URI=http://milvus:19530`、`WEB_SEARCH_*`、`MODEL_*`。
 **缺失需补齐**（追加到 `.env`）：
 
 ```ini
@@ -99,79 +99,138 @@ MINIO_BUCKET_ARTIFACTS=build-artifacts
 # Milvus（已有，供参考；本机开发用 localhost）
 VECTOR_BACKEND=milvus
 MILVUS_URI=http://localhost:19530
+# 混合检索（稠密 + 稀疏，RRF 融合）参数
+MILVUS_DENSE_TOP_K=30
+MILVUS_SPARSE_TOP_K=30
+MILVUS_RRF_K=60
 ```
 
-注意：`MILVUS_URI` 在 compose 网络内是 `http://milvus:19530`，本机开发是 `http://localhost:19530`；统一在 `core/config.py` 读取，避免硬编码。另外 `.env` 中 `DASHSCOPE_API_KEY` 出现重复，建议清理为单份。
-
----
+注意：
+- `MILVUS_URI` 在 compose 网络内是 `http://milvus:19530`，本机开发是 `http://localhost:19530`；统一在 `core/config.py` 读取，避免硬编码；
+- `MILVUS_DENSE_TOP_K / MILVUS_SPARSE_TOP_K / MILVUS_RRF_K` 为 HybridSearch 融合参数（沿用旧分支 `codex/evaluation-optimization` 的既有命名）；
+- 每个服务镜像只保留**一个版本**：拉取失败或版本不兼容时删除不兼容镜像，避免多版本并存；
+- `.env` 中 `DASHSCOPE_API_KEY` 出现重复，建议清理为单份。
 
 ## 5. Docker Compose 服务定义
 
-服务名沿用旧分支（`codex/evaluation-optimization` 的 `compose.yaml`：postgres 等）。草案如下：
+**方案：根目录一份 `compose.yaml`，`name: risk-master-rebuild`，`docker compose up -d` 一键启动全部服务。**
+
+要点：
+- 项目名固定为 `risk-master-rebuild`，网络固定为 `risk-stack`，volume 全部加 `risk-` 前缀，避免与别的项目的容器/卷混淆；
+- 每个服务镜像**固定一个版本**（优先用本地已有镜像），拉取失败或版本不兼容时删除不兼容镜像；
+- Milvus 固定 **v2.5.18**（支持 BM25 Function + HybridSearch），不使用 3.x；
+- 默认全部启动（postgres / milvus / minio / redis / attu），后端 api 服务待有 Dockerfile 后再加入。
 
 ```yaml
+name: risk-master-rebuild
+
 services:
   postgres:
-    image: postgres:16.4-alpine
+    image: public.ecr.aws/docker/library/postgres:16.4-alpine3.20
     environment:
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: ${POSTGRES_DB}
-    ports: ["5432:5432"]
-    volumes: [pg-data:/var/lib/postgresql/data]
+      POSTGRES_USER: ${POSTGRES_USER:-risk}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-risk_password}
+      POSTGRES_DB: ${POSTGRES_DB:-risk}
+      PGDATA: /var/lib/postgresql/data/pgdata
+      TZ: ${TZ:-Asia/Shanghai}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - risk-postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
-      interval: 5s
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB} -h 127.0.0.1"]
+      interval: 10s
       timeout: 5s
       retries: 10
+      start_period: 20s
+    restart: unless-stopped
 
   milvus:
-    image: milvusdb/milvus:v2.4.16
+    image: milvusdb/milvus:v2.5.18
     command: ["milvus", "run", "standalone"]
     environment:
+      TZ: ${TZ:-Asia/Shanghai}
       ETCD_USE_EMBED: "true"
+      ETCD_DATA_DIR: /var/lib/milvus/etcd
       COMMON_STORAGETYPE: local
-    ports: ["19530:19530", "9091:9091"]
-    volumes: [milvus-data:/var/lib/milvus]
+      LOCAL_STORAGE_PATH: /var/lib/milvus/storage
+    ports:
+      - "${MILVUS_PORT:-19530}:19530"
+      - "9091:9091"
+    volumes:
+      - risk-milvus-data:/var/lib/milvus
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:9091/healthz"]
       interval: 10s
       timeout: 5s
       retries: 20
+      start_period: 60s
+    restart: unless-stopped
 
   minio:
     image: minio/minio:latest
     command: ["server", "/data", "--console-address", ":9001"]
     environment:
-      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY}
-      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY}
-    ports: ["9000:9000", "9001:9001"]
-    volumes: [minio-data:/data]
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-risk_minio}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-risk_minio_secret}
+      TZ: ${TZ:-Asia/Shanghai}
+    ports:
+      - "${MINIO_PORT:-9000}:9000"
+      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - risk-minio-data:/data
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:9000/minio/health/live"]
       interval: 10s
       timeout: 5s
       retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
+  redis:
+    image: public.ecr.aws/docker/library/redis:7.2.5-alpine
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - risk-redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  attu:
+    image: zilliz/attu:v2.5.10
+    environment:
+      MILVUS_URL: http://milvus:19530
+    ports:
+      - "${ATTU_PORT:-3000}:3000"
+    depends_on:
+      milvus:
+        condition: service_healthy
+    restart: unless-stopped
 
 volumes:
-  pg-data:
-  milvus-data:
-  minio-data:
+  risk-postgres-data:
+  risk-milvus-data:
+  risk-minio-data:
+  risk-redis-data:
 ```
 
 补充说明：
-- 用 `${VAR}` 引用 `.env`，Compose 会自动加载；
-- 三个服务放同一 network，后端容器内用服务名访问；
-- 健康检查依赖镜像内置 curl（MinIO/Milvus 需确认；若没有可改用 python 探测或去掉 healthcheck 改为 `depends_on` + 重试等待）；
-- 可选 Redis 服务（问答会话缓存），本轮可不加。
-
----
+- 用 `${VAR:-default}` 引用 `.env`，未配置时走默认值，Compose 自动加载；
+- 本机开发连接地址（`core/config.py` 读取）：`localhost:5432`、`http://localhost:19530`、`localhost:9000`；
+- Milvus standalone 内存建议 ≥8G（Docker Desktop 资源设置）；
+- attu 是 Milvus 可视化管理 UI（浏览器访问 `http://localhost:3000`），可选但默认启动；
+- 后端 api / builder 服务待重建分支有 Dockerfile 后再追加到 compose。
 
 ## 6. PostgreSQL 落地
 
 ### 6.1 Schema 来源
 
-复用设计文档 7.2 的表：`case_record`、`disaster_type`、`disaster_family`、`case_disaster`、`region`、`region_alias`、`case_region`、`metric_definition`、`case_metric_value`、`text_chunk`、`warning`、`case_warning`、`image_metadata`、`snapshot`、`build_task`。
+复用设计文档 7.2 的表：`case_record`、`disaster_type`、`disaster_family`、`case_disaster`、`region`、`region_alias`、`case_region`、`metric_definition`、`case_metric_value`、`text_chunk`、`warning`、`case_warning`、`image_metadata`、`image_disaster`（图片-灾种多对多映射，新增）、`snapshot`、`build_task`。其中 `text_chunk` 新增 `title` 字段（层级标题：过程标题 -> 小节标题）。
 > 设计文档 7.2 的 SQL 块为基线；`metric_definition` / `case_metric_value` / `warning` / `case_warning` 的完整定义见设计文档第 5、6 章，实现时一并补全。
 
 ### 6.2 迁移策略（Alembic）
@@ -217,26 +276,46 @@ backend/app/storage/postgres/
 
 ## 7. Milvus 落地
 
-### 7.1 两个 collection（复用设计文档 7.3）
+### 7.1 版本与连接
 
-- `case_embedding`：`id`(int64, auto_id)、`case_id`(varchar)、`embedding`(float_vector)；索引 HNSW、度量 COSINE；
-- `chunk_embedding`：`id`(int64, auto_id)、`chunk_id`(varchar，引用 PG `text_chunk`)、`case_id`(varchar)、`chunk_type`(varchar)、`embedding`(float_vector)；索引 HNSW、度量 COSINE。
+- 固定镜像 **milvusdb/milvus:v2.5.18**（支持 BM25 Function、SPARSE_FLOAT_VECTOR、HybridSearch），不使用 3.x；
+- 连接：`pymilvus`，`MILVUS_URI`（compose 网络内 `http://milvus:19530`，本机 `http://localhost:19530`）。
 
-### 7.2 实现（`backend/app/storage/milvus/`）
+### 7.2 两个 collection（混合索引）
+
+- `case_embedding`（个例级画像，**仅稠密**）：`id`(int64, auto_id)、`case_id`(varchar, 主键)、`embedding`(float_vector)；索引 HNSW、度量 COSINE；
+- `chunk_embedding`（文本块级 RAG，**稠密 + 稀疏混合**）：
+  - 字段：`id`(int64, auto_id)、`chunk_id`(varchar, 主键，引用 PG `text_chunk`)、`case_id`(varchar)、`chunk_type`(varchar)、`title`(varchar，层级标题：过程标题 -> 小节标题，个例定位)、`text`(varchar, `enable_analyzer=True`, analyzer=`{"type":"chinese"}`)、`dense_vector`(float_vector)、`sparse_vector`(sparse_float_vector)、`seq`(int64)；
+  - 稀疏向量由 **BM25 Function**（`text_bm25`：`text` → `sparse_vector`）自动生成；
+  - 索引：`dense_vector` → HNSW/COSINE；`sparse_vector` → `SPARSE_INVERTED_INDEX`/BM25（`bm25_k1=1.2, bm25_b=0.75`）；
+  - 检索：HybridSearch（dense top_k + sparse top_k）+ **RRF 融合**（`rrf_k`，默认 60），参数来自 `.env` 的 `MILVUS_DENSE_TOP_K / MILVUS_SPARSE_TOP_K / MILVUS_RRF_K`。
+
+### 7.3 切分策略（按个例切分，领域层生成）
+
+- **边界**：所有块以 `ParsedCase` 为边界，不跨个例合并文本；每个块挂 `case_id` + `case_code`；
+- **块标题（title）**：每个 chunk 带层级标题 `title` = `过程标题 -> 小节标题`（如 `7月28日高温灾害 -> 实况描述`），无小节时仅过程标题；title 同时承担**个例定位**作用；
+- **月度总结例外**：PDF 开头的"天气气候概况/月内天气概况"不属于任何个例，单独作为 `monthly_summary` 类型处理或**不入个例检索**；
+- **类型（chunk_type）**：`summary / weather_facts / circulation / forecast / warning` 5 类；
+- **粒度**：目标块长 **400~600 字**，先按段落切，段落超长按句子切，过短与相邻段合并；同类型相邻块重叠 **1 句**；
+- **序号**：同类型内 `seq` 从 1 递增，PG 唯一键 `(case_id, chunk_type, seq)`；
+- **图片对应**：图片按所在小节归属到文本块（`image_metadata.chunk_id`），图注文本存 `caption` 且与图片一一对应；图片-灾种映射存 PG `image_disaster`；
+- **生成函数**：领域层 `parsing.py` 需新增按个例生成 `TextChunk` 列表的函数（当前 `ParsedCase.chunks` 为空，待实现）；
+- **个例级向量**：`case_embedding` 由 `summary` + `weather_facts` 聚合生成。
+
+### 7.4 实现（`backend/app/storage/milvus/`）
 
 ```text
 backend/app/storage/milvus/
   __init__.py
   client.py        # pymilvus 连接（MILVUS_URI）
-  collections.py   # ensure_collection / drop / upsert / delete_by_case_id / search
+  collections.py   # ensure_collection / drop / upsert / delete_by_case_id / hybrid_search
 ```
 
 要点：
 - 向量维度由嵌入模型决定：`DASHSCOPE_EMBEDDING_MODEL=text-embedding-v4`（需先跑一次实测输出维度，再定 collection schema）；
 - 重建时按 `case_id` 过滤删除，保证与 PG 一致；
-- 查询先 PG 白名单（灾种/区域/时间/指标过滤）再进 Milvus，减少无效语义召回。
-
----
+- 查询先 PG 白名单（灾种/区域/时间/指标过滤）再进 Milvus，减少无效语义召回；
+- 稀疏检索用 BM25 Function 生成的 `sparse_vector`，无需额外训练。
 
 ## 8. MinIO 落地
 
@@ -247,6 +326,8 @@ backend/app/storage/milvus/
 - `build-artifacts`：构建中间产物（可选，不入库）。
 
 图件类型枚举（沿用旧系统 8 类）：radar / satellite / precipitation / wind / sounding / synoptic / temperature / warning。
+
+图注与图片对应：提取图片时同步提取图注文本存入 `image_metadata.caption`，并按所在小节关联 `chunk_id`；图片与灾种的对应关系存 PG `image_disaster` 表。
 
 ### 8.2 实现（`backend/app/storage/minio/`）
 
@@ -284,7 +365,7 @@ resource/*.pdf
     ├─ 预警 → warning / case_warning；摘要/实况/环流 → case_record
     └─ 语义边界项 → metric_review（pending）
  4. 写 PG（先，事务内）
- 5. 文本分块 + 向量化（text-embedding-v4）→ 写 Milvus（次）
+ 5. 领域层按个例切分生成 TextChunk → 稠密向量（text-embedding-v4）+ BM25 稀疏向量 → 写 Milvus 混合索引（次）
  6. 提取图件 → 上传 MinIO（再次）
  7. image_metadata 回写 PG
  8. 可选快照 → MinIO case-snapshots + snapshot 表
@@ -292,7 +373,7 @@ resource/*.pdf
 ```
 
 **小步实施顺序（建议）**：
-1. `compose up postgres milvus minio`，健康检查通过；
+1. `docker compose up -d`（一键启动 postgres / milvus / minio / redis / attu），健康检查通过；
 2. `alembic upgrade head`，种子数据写入；
 3. milvus / minio 初始化（collection / bucket）；
 4. builder 先只跑 **1 个 PDF**（如 1 月），检查 PG 数据 + review 清单；

@@ -1,0 +1,117 @@
+# 重建版基础设施 Compose（codex/rebuild）
+# 一键启动：docker compose up -d
+# 项目名固定为 risk-master-rebuild，网络 risk-stack，volume 加 risk- 前缀，避免与其他项目混淆。
+name: risk-master-rebuild
+
+services:
+  # PostgreSQL：结构化事实库（唯一权威）
+  postgres:
+    image: public.ecr.aws/docker/library/postgres:16.4-alpine3.20
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-risk}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-risk_password}
+      POSTGRES_DB: ${POSTGRES_DB:-risk}
+      PGDATA: /var/lib/postgresql/data/pgdata
+      TZ: ${TZ:-Asia/Shanghai}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - risk-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB} -h 127.0.0.1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+    networks:
+      - risk-stack
+
+  # Milvus：向量库（固定 v2.5.18，支持 BM25 Function + HybridSearch，不用 3.x）
+  milvus:
+    image: milvusdb/milvus:v2.5.18
+    command: ["milvus", "run", "standalone"]
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      ETCD_USE_EMBED: "true"
+      ETCD_DATA_DIR: /var/lib/milvus/etcd
+      COMMON_STORAGETYPE: local
+      LOCAL_STORAGE_PATH: /var/lib/milvus/storage
+    ports:
+      - "${MILVUS_PORT:-19530}:19530"
+      - "9091:9091"
+    volumes:
+      - risk-milvus-data:/var/lib/milvus
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:9091/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 60s
+    restart: unless-stopped
+    networks:
+      - risk-stack
+
+  # MinIO：对象存储（图件/快照）
+  minio:
+    image: minio/minio:latest
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-risk_minio}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-risk_minio_secret}
+      TZ: ${TZ:-Asia/Shanghai}
+    ports:
+      - "${MINIO_PORT:-9000}:9000"
+      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - risk-minio-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+    networks:
+      - risk-stack
+
+  # Redis：缓存/会话（可选但默认启动）
+  redis:
+    image: public.ecr.aws/docker/library/redis:7.2.5-alpine
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - risk-redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+    networks:
+      - risk-stack
+
+  # Attu：Milvus 可视化管理 UI（浏览器 http://localhost:3000）
+  attu:
+    image: zilliz/attu:v2.5.10
+    environment:
+      MILVUS_URL: http://milvus:19530
+    ports:
+      - "${ATTU_PORT:-3000}:3000"
+    depends_on:
+      milvus:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - risk-stack
+
+volumes:
+  risk-postgres-data:
+  risk-milvus-data:
+  risk-minio-data:
+  risk-redis-data:
+
+networks:
+  risk-stack:
+    name: risk-stack

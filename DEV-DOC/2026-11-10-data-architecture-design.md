@@ -542,12 +542,14 @@ CREATE TABLE text_chunk (
     chunk_id   UUID PRIMARY KEY,
     case_id    UUID REFERENCES case_record(case_id),
     chunk_type VARCHAR(16) NOT NULL,                 -- summary/weather_facts/circulation/forecast/warning
+    title      VARCHAR(255) NOT NULL,                -- 层级标题：过程标题 -> 小节标题（个例定位）
     seq        INTEGER NOT NULL,
     content    TEXT NOT NULL,
     char_count INTEGER,
     UNIQUE (case_id, chunk_type, seq)
 );
 
+-- 预警（见第 6 章）
 -- 预警（见第 6 章）
 -- warning / case_warning 同上
 
@@ -562,6 +564,13 @@ CREATE TABLE image_metadata (
     caption      VARCHAR(512),
     source_pdf   VARCHAR(255),
     source_page  INTEGER
+);
+
+-- 图片-灾种映射（一张图可对应多个灾种，多对多）
+CREATE TABLE image_disaster (
+    image_id    UUID REFERENCES image_metadata(image_id),
+    disaster_id SMALLINT REFERENCES disaster_type(disaster_id),
+    PRIMARY KEY (image_id, disaster_id)
 );
 
 -- 快照记录
@@ -589,10 +598,10 @@ CREATE TABLE build_task (
 
 ### 7.3 Milvus Collection 设计
 
-两个 collection，职责分离：
+两个 collection，职责分离；其中 `chunk_embedding` 采用**稠密 + 稀疏混合索引**（单 collection 双向量字段）。
 
 ```yaml
-# Collection 1：个例级向量 —— 相似个例匹配 / 画像检索
+# Collection 1：个例级向量 —— 相似个例匹配 / 画像检索（仅稠密向量）
 case_embedding:
   fields:
     - id          (int64, auto_id)
@@ -602,26 +611,62 @@ case_embedding:
     - year        (int64)        # 支持时间过滤
     - disaster_codes (varchar[], 标量数组，可过滤)
     - region_codes   (varchar[], 标量数组，可过滤)
-  index: HNSW 或 IVF_FLAT
+  index: HNSW
   metric: COSINE
 
-# Collection 2：文本块级向量 —— RAG 问答检索
+# Collection 2：文本块级向量 —— RAG 问答检索（稠密 + 稀疏混合索引）
 chunk_embedding:
   fields:
     - id          (int64, auto_id)
-    - chunk_id    (varchar, 引用 PG text_chunk)
+    - chunk_id    (varchar, 主键，引用 PG text_chunk)
     - case_id     (varchar)
-    - chunk_type  (varchar)
-    - embedding   (float_vector)
-  index: HNSW
-  metric: COSINE
+    - chunk_type  (varchar)      # summary/weather_facts/circulation/forecast/warning
+    - title       (varchar)      # 层级标题：过程标题 -> 小节标题（个例定位）
+    - text        (varchar, max_length=4096, enable_analyzer=True, analyzer={"type":"chinese"})
+    - dense_vector   (float_vector, dim=1024 或 1536，随模型定)
+    - sparse_vector  (sparse_float_vector)   # 由 BM25 Function 自动生成
+    - seq         (int64)        # 同类型内块序号，与 PG 一致
+  indexes:
+    - dense_vector:  HNSW, metric=COSINE
+    - sparse_vector: SPARSE_INVERTED_INDEX, metric=BM25, params={bm25_k1: 1.2, bm25_b: 0.75}
+  functions:
+    - text_bm25: BM25(input_field_names=["text"], output_field_names=["sparse_vector"])
 ```
+
+### 7.3.1 切分策略（按个例切分）
+
+**基本原则：一切分块都以"个例（case）"为边界，不允许跨个例合并文本；每个块必须能定位到自己的个例。**
+
+1. **切分单元**：每个 `ParsedCase` 独立切分，生成自己的 `TextChunk` 列表（领域层 `TextChunk` 模型已定义，生成函数待实现）；
+2. **块标题（title）与个例定位**：
+   - 每个 chunk 带 **层级标题** `title` = `过程标题 -> 小节标题`，如 `7月28日高温灾害 -> 实况描述`；无小节标题时仅 `过程标题`；
+   - 每个 chunk 都带 **个例定位**：`case_id` + `case_code` + `title`（title 内含过程标题），可独立反查属于哪个个例、哪个小节；
+   - **例外**：PDF 开头的"天气气候概况/月内天气概况"月度总结不属于任何个例（无 case_id），单独作为 `monthly_summary` 类型块处理或**不入个例检索**，避免污染个例级召回；
+3. **分块类型（chunk_type）**：按内容语义分为 5 类 —— `summary`（过程摘要）/ `weather_facts`（天气实况）/ `circulation`（环流形势）/ `forecast`（预报要点）/ `warning`（预警说明）；
+4. **块大小与重叠**：
+   - 目标块长 **400~600 字**（约 250~400 token），先按**段落**切分（空行/章节自然边界）；
+   - 段落超过上限时按**句子**再切；段落小于下限时与相邻段落合并；
+   - 同类型相邻块之间**重叠 1 句**（约 30~60 字），避免跨句语义断裂；
+5. **序号与唯一性**：同类型内 `seq` 从 1 递增，PG 唯一键 `(case_id, chunk_type, seq)`；
+6. **图片与块的对应**：
+   - 图片按**所在小节/文本块归属**：`image_metadata.chunk_id` 指向该小节生成的文本块；
+   - **图注与图片一一对应**：图注文本存入 `image_metadata.caption`（如 "图1 2025年 4月 11-13日，全国最大阵风分布"），提取时图注必须与对应图片绑定，不允许错位；
+   - 图片与灾种的映射存 PG `image_disaster` 表（见 7.2）；
+7. **个例级向量**：`case_embedding` 由 `summary` + `weather_facts` 聚合向量（取前 N 字符或平均池化，实现时定），不进 `chunk_embedding`。
+
+### 7.3.2 混合索引（dense + sparse）与融合检索
+
+- **稠密向量**：`dense_vector` 用 `DASHSCOPE_EMBEDDING_MODEL=text-embedding-v4` 生成，捕获语义相似；
+- **稀疏向量**：用 **Milvus 内置 BM25 Function**（`text_bm25`）从 `text` 字段自动生成，`text` 开启中文分词（`enable_analyzer=True, analyzer_params={"type":"chinese"}`），无需自行训练 SPLADE/BM25；
+- **检索融合（HybridSearch + RRF）**：同一查询分别做稠密检索与稀疏检索，再用 **RRF（Reciprocal Rank Fusion）** 融合排序，参数 `dense_top_k / sparse_top_k / rrf_k`（默认 30 / 30 / 60，可在 `.env` 配置）；
+- **适用场景**：开放问答（用户口语化提问、专有名词匹配）用混合检索；相似个例匹配用 `case_embedding` 稠密检索即可。
 
 设计要点：
 
 1. **结构化过滤优先**：先按灾种/区域/时间/指标在 PG 过滤出 `case_id` 白名单，再进 Milvus（用 `case_id in [...]` 过滤或先向量召回再 PG 校验），减少无效语义召回；
 2. **个例级与块级分离**：相似个例匹配用 case_embedding；开放问答用 chunk_embedding，两者不互相污染；
-3. **删除/更新**：重建时按 `case_id` 删除对应实体（Milvus 按过滤条件 delete），保证与 PG 一致。
+3. **删除/更新**：重建时按 `case_id` 删除对应实体（Milvus 按过滤条件 delete），保证与 PG 一致；
+4. **版本锁定**：Milvus 固定使用 **v2.5.18**（支持 BM25 Function 与 HybridSearch），不使用 3.x 版本；本地出现不兼容/多余的 Milvus 镜像时删除，只保留一个版本。
 
 ### 7.4 MinIO Bucket 设计
 
@@ -638,6 +683,8 @@ bucket: build-artifacts  # 构建中间产物（可选，不入库）
 ```
 
 图件类型枚举（沿用旧系统 8 类）：radar / satellite / precipitation / wind / sounding / synoptic / temperature / warning。
+
+图注与图片对应：提取图片时同步提取图注文本存入 `image_metadata.caption`（如 "图1 2025年 4月 11-13日，全国最大阵风分布"），并按所在小节关联 `chunk_id`；图片与灾种的对应关系存 PG `image_disaster` 表。
 
 ### 7.5 三存储关联设计
 
