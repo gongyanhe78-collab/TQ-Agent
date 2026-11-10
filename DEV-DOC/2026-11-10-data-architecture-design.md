@@ -2,7 +2,7 @@
 
 > 分支：`codex/rebuild`　功能参照基准：`codex/evaluation-optimization`（最新版）
 > 数据源：`resource/` 下 7 份 2025 年月度天气过程总结 PDF
-> 存储选型：PostgreSQL（结构化事实）+ Milvus（向量）+ MinIO（图件/快照）
+> 存储选型：PostgreSQL（结构化事实）+ Milvus（向量）+ 对象存储（S3 兼容，图件/快照；本地 SeaweedFS，生产 MinIO / 云 OSS）
 > 本文档为详细设计，所有表结构、枚举、映射均为落地依据。
 
 ---
@@ -27,7 +27,7 @@
 - 灾种支持**家族映射**，一个过程可对应**多个灾种**；
 - 预警与个例**显式关联**，支持一对多、多对多；
 - 区域支持**别名映射**（晋北→大同朔州忻州等），并解决"晋中=城市 / 山西中部=区域"的语义冲突；
-- PostgreSQL / Milvus / MinIO 三者以 `case_id` 为统一主键串联，构建期与运行期数据流清晰。
+- PostgreSQL / Milvus / 对象存储 三者以 `case_id` 为统一主键串联，构建期与运行期数据流清晰。
 
 ---
 
@@ -450,7 +450,7 @@ CREATE TABLE case_warning (
 
 ---
 
-## 7. 三存储架构设计（PG + Milvus + MinIO）
+## 7. 三存储架构设计（PG + Milvus + 对象存储）
 
 ### 7.1 职责划分总览
 
@@ -458,7 +458,7 @@ CREATE TABLE case_warning (
 |---|---|---|
 | PostgreSQL | 结构化事实库（唯一权威） | 个例、灾种/区域/指标、预警、文本分块、图件元数据、快照记录、构建任务状态 |
 | Milvus | 向量检索 | 个例级语义向量、文本块级语义向量 |
-| MinIO | 对象存储 | 图件（雷达/卫星/降水图等）、快照/导出文件 |
+| 对象存储（S3 兼容：SeaweedFS/MinIO/云 OSS） | 对象存储 | 图件（雷达/卫星/降水图等）、快照/导出文件 |
 | Redis（可选） | 缓存/会话 | 问答会话、检索结果缓存 |
 
 ### 7.2 PostgreSQL Schema（完整）
@@ -553,7 +553,7 @@ CREATE TABLE text_chunk (
 -- 预警（见第 6 章）
 -- warning / case_warning 同上
 
--- 图件元数据（MinIO 对象索引）
+-- 图件元数据（对象存储索引，S3 兼容）
 CREATE TABLE image_metadata (
     image_id     UUID PRIMARY KEY,
     case_id      UUID REFERENCES case_record(case_id),
@@ -668,7 +668,7 @@ chunk_embedding:
 3. **删除/更新**：重建时按 `case_id` 删除对应实体（Milvus 按过滤条件 delete），保证与 PG 一致；
 4. **版本锁定**：Milvus 固定使用 **v2.5.18**（支持 BM25 Function 与 HybridSearch），不使用 3.x 版本；本地出现不兼容/多余的 Milvus 镜像时删除，只保留一个版本。
 
-### 7.4 MinIO Bucket 设计
+### 7.4 对象存储 Bucket 设计（S3 兼容）
 
 ```yaml
 bucket: case-images      # 图件（长期保留）
@@ -686,6 +686,8 @@ bucket: build-artifacts  # 构建中间产物（可选，不入库）
 
 图注与图片对应：提取图片时同步提取图注文本存入 `image_metadata.caption`（如 "图1 2025年 4月 11-13日，全国最大阵风分布"），并按所在小节关联 `chunk_id`；图片与灾种的对应关系存 PG `image_disaster` 表。
 
+> **本地实现说明**：本地对象存储用 **SeaweedFS**（S3 兼容；`minio/minio` 镜像源被禁，SeaweedFS 已实测可拉取并通过 S3 冒烟测试：建桶/上传/读取/预签名 URL 均通过）。生产环境可切换 MinIO 或云 OSS，仅改连接端点，bucket / 对象键 / 预签名 URL 设计不变。
+
 ### 7.5 三存储关联设计
 
 统一以 **case_id 为全局主键**，二级关联用 chunk_id / image_id / snapshot_id：
@@ -697,8 +699,8 @@ PostgreSQL（权威事实）
                        ├── case_metric_value (指标)
                        ├── case_warning (预警)
                        ├── text_chunk.chunk_id ──→ Milvus chunk_embedding
-                       └── image_metadata ──→ MinIO case-images/{case_code}/...
-                       └── snapshot ──→ MinIO case-snapshots/{case_code}/...
+                       └── image_metadata ──→ 对象存储 case-images/{case_code}/...
+                       └── snapshot ──→ 对象存储 case-snapshots/{case_code}/...
 
 Milvus
   case_embedding: case_id + embedding（个例级）
@@ -710,9 +712,9 @@ MinIO
 
 一致性策略：
 
-1. **先 PG 后外存**：先写 PG（拿到 case_id/chunk_id），再写 Milvus/MinIO；任一步失败则 `build_task.status=failed`，可整体重跑该 PDF；
+1. **先 PG 后外存**：先写 PG（拿到 case_id/chunk_id），再写 Milvus/对象存储；任一步失败则 `build_task.status=failed`，可整体重跑该 PDF；
 2. **对象键内嵌 case_code**：即使 image_metadata 丢失，也能从对象键反推个例；
-3. **幂等重建**：同一 PDF 重建时，先按 `case_code` 清理旧数据（PG 级联删除 + Milvus 按 case_id 删 + MinIO 按前缀删），再全量写入。
+3. **幂等重建**：同一 PDF 重建时，先按 `case_code` 清理旧数据（PG 级联删除 + Milvus 按 case_id 删 + 对象存储按前缀删），再全量写入。
 
 ### 7.6 构建期数据流（builder）
 
@@ -740,13 +742,13 @@ text_chunk + embedding
 case_embedding / chunk_embedding
    │ 6. 图件提取上传
    ▼
-MinIO case-images（再次）
+对象存储 case-images（再次）
    │ 7. 图件元数据入库
    ▼
 image_metadata（回写 PG）
    │ 8. 快照（可选）
    ▼
-MinIO case-snapshots + snapshot 表
+对象存储 case-snapshots + snapshot 表
 ```
 
 ### 7.7 运行期数据流（agents / api）
@@ -764,7 +766,7 @@ MinIO case-snapshots + snapshot 表
    │    + PG 白名单过滤
    ▼
 融合排序（家族相似度 + 时间 + 指标 + 语义分）
-   │ 4. 答案组装：引用指标值（PG）、图件（MinIO 预签名 URL）、预警（PG）
+   │ 4. 答案组装：引用指标值（PG）、图件（对象存储预签名 URL）、预警（PG）
    ▼
 答案 + 证据
 ```
@@ -776,7 +778,7 @@ MinIO case-snapshots + snapshot 表
 | 阶段 | 内容 | 产出 |
 |---|---|---|
 | 1 | 领域层：灾种/区域/指标字典与映射（taxonomy.py、models.py、parsing.py） | 枚举 + 解析工具 |
-| 2 | 存储层：PG Schema（Alembic 迁移）、Milvus collection、MinIO bucket 初始化 | 三存储就绪 |
+| 2 | 存储层：PG Schema（Alembic 迁移）、Milvus collection、对象存储 bucket 初始化 | 三存储就绪 |
 | 3 | 构建器：PDF → 结构化入库 + 向量入库 + 图件入库 | 24 个过程全量入库 |
 | 4 | 检索层：结构化过滤 + 向量召回 + 融合排序 | 可查询的候选检索 |
 | 5 | API 与问答 Agent：接入运行时 | 端到端可用 |

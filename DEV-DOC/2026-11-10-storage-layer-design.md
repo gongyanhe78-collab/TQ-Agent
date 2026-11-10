@@ -1,4 +1,4 @@
-# 2026-11-10 存储层设计（PostgreSQL + Milvus + MinIO 落地）
+# 2026-11-10 存储层设计（PostgreSQL + Milvus + 对象存储落地）
 
 > 分支：`codex/rebuild`　功能参照基准：`codex/evaluation-optimization`（最新版）
 > 前置文档：`DEV-DOC/2026-11-10-data-architecture-design.md`（数据架构与三存储方案，本文档引用其第 7 章）
@@ -27,19 +27,19 @@
 |---|---|---|
 | PostgreSQL | 结构化事实库（**唯一权威**） | 个例、灾种/区域/指标、预警、文本分块、图件元数据、快照记录、构建任务状态、人工复核清单 |
 | Milvus | 向量检索 | 个例级向量 `case_embedding`、文本块级向量 `chunk_embedding` |
-| MinIO | 对象存储 | 图件 `case-images`、快照/导出 `case-snapshots`、构建中间产物 `build-artifacts` |
+| 对象存储（S3 兼容：SeaweedFS/MinIO/云 OSS） | 对象存储 | 图件 `case-images`、快照/导出 `case-snapshots`、构建中间产物 `build-artifacts` |
 | Redis（可选） | 缓存/会话 | 问答会话、检索缓存 |
 
 ### 1.3 要怎么做（落地清单）
 
 1. 补 `.env` 存储配置（见第 4 章）；
-2. `compose.yaml` 定义 postgres / milvus / minio 服务（见第 5 章）；
+2. `compose.yaml` 定义 postgres / milvus / seaweedfs 服务（见第 5 章）；
 3. `backend/app/core/config.py` 扩展 `Settings`（沿用旧分支 `codex/evaluation-optimization` 的 config 模式），新增 PG / MINIO 连接配置；
 4. `backend/migrations` 用 Alembic 管理 PG Schema（当前目录为空，需初始化）；
 5. `storage/postgres`：连接池 + 仓库（case / metric / region / warning / chunk / image / build_task / review）；
 6. `storage/milvus`：collection 管理（ensure / upsert / delete_by_case / search）；
-7. `storage/minio`：bucket 管理（ensure / put / presigned_url / delete_prefix）；
-8. `builder`：PDF → domain 解析 → **先 PG、次 Milvus、再 MinIO**、元数据回写（见第 10 章）；
+7. `storage/minio`（S3 兼容客户端，minio SDK，可指向 SeaweedFS/MinIO/云 OSS）：bucket 管理（ensure / put / presigned_url / delete_prefix）；
+8. `builder`：PDF → domain 解析 → **先 PG、次 Milvus、再对象存储**、元数据回写（见第 10 章）；
 9. 幂等重建：按 `case_code` 先清后写（见第 9 章）。
 
 ---
@@ -48,8 +48,8 @@
 
 **回答：需要，但采用“构建时预计算结构化入库”，不是运行时实时抽取。**
 
-- **构建时（builder）**：对 `resource/` 7 份 PDF，用领域层的“规则 + LLM 混合抽取”（5 过程黄金标注召回率已到 92.2%）把指标、灾种、区域、预警等抽成结构化数据，写入 PG；同时切分文本块向量化进 Milvus；提取图件进 MinIO；
-- **运行时（agents/api）不抽取**：问答阶段只从 PG / Milvus / MinIO 检索，保证响应稳定、可解释、可回归——这正是“指标构建时预计算入库”的决策原因；
+- **构建时（builder）**：对 `resource/` 7 份 PDF，用领域层的“规则 + LLM 混合抽取”（5 过程黄金标注召回率已到 92.2%）把指标、灾种、区域、预警等抽成结构化数据，写入 PG；同时切分文本块向量化进 Milvus；提取图件进对象存储（SeaweedFS）；
+- **运行时（agents/api）不抽取**：问答阶段只从 PG / Milvus / 对象存储检索，保证响应稳定、可解释、可回归——这正是“指标构建时预计算入库”的决策原因；
 - **入库的是“真实抽取信息”吗**：是。所有入库指标都带 `source_text` 原文溯源字段（黄金标注集验证时已确立），可追溯到 PDF 原文；语义边界项（剩余 4 条漏项 + 全量构建中置信度不足项）走人工复核清单确认后入库，保证权威性；
 - **为什么不能在运行时再抽**：LLM 抽取一次需数秒到数十秒，会显著拖慢问答链路；且每次抽取结果不稳定，无法做 QA 回归。
 
@@ -61,10 +61,10 @@
 
 | 方式 | 适用 | 优点 | 缺点 |
 |---|---|---|---|
-| 本地 Docker Desktop + Compose | 开发、构建入库、评测 | 一键起 PG/Milvus/MinIO，版本可控，配置即代码 | 占内存（Milvus 建议 ≥8G）、首次拉镜像慢 |
+| 本地 Docker Desktop + Compose | 开发、构建入库、评测 | 一键起 PG/Milvus/SeaweedFS，版本可控，配置即代码 | 占内存（Milvus 建议 ≥8G）、首次拉镜像慢 |
 | 云服务 / 远程实例 | 生产 | 免运维、高可用、无需本地 Docker | 成本、网络、密钥管理 |
 
-**建议**：开发与构建阶段用 Docker Desktop + `compose.yaml`（postgres / milvus / minio 三个服务），通过 `.env` 切换连接地址；生产部署时把 `DATABASE_URL` / `MILVUS_URI` / `MINIO_ENDPOINT` 指向云服务即可，**代码无需改动**。
+**建议**：开发与构建阶段用 Docker Desktop + `compose.yaml`（postgres / milvus / seaweedfs 三个服务），通过 `.env` 切换连接地址；生产部署时把 `DATABASE_URL` / `MILVUS_URI` / `MINIO_ENDPOINT` 指向云服务即可，**代码无需改动**。
 
 注意事项：
 - Milvus 本地建议 standalone 模式（内嵌 etcd），内存 8G 以上；
@@ -87,7 +87,7 @@ POSTGRES_HOST=localhost          # compose 网络内用 postgres
 POSTGRES_PORT=5432
 DATABASE_URL=postgresql+psycopg://risk:risk_password@localhost:5432/risk
 
-# MinIO
+# 对象存储（S3 兼容：本地 SeaweedFS，生产 MinIO / 云 OSS）
 MINIO_ENDPOINT=localhost:9000
 MINIO_ACCESS_KEY=risk_minio
 MINIO_SECRET_KEY=risk_minio_secret
@@ -119,7 +119,7 @@ MILVUS_RRF_K=60
 - 项目名固定为 `risk-master-rebuild`，网络固定为 `risk-stack`，volume 全部加 `risk-` 前缀，避免与别的项目的容器/卷混淆；
 - 每个服务镜像**固定一个版本**（优先用本地已有镜像），拉取失败或版本不兼容时删除不兼容镜像；
 - Milvus 固定 **v2.5.18**（支持 BM25 Function + HybridSearch），不使用 3.x；
-- 默认全部启动（postgres / milvus / minio / redis / attu），后端 api 服务待有 Dockerfile 后再加入。
+- 默认全部启动（postgres / milvus / seaweedfs / redis / attu），后端 api 服务待有 Dockerfile 后再加入。
 
 ```yaml
 name: risk-master-rebuild
@@ -167,25 +167,19 @@ services:
       start_period: 60s
     restart: unless-stopped
 
-  minio:
-    image: minio/minio:latest
-    command: ["server", "/data", "--console-address", ":9001"]
+  seaweedfs:
+    image: chrislusf/seaweedfs:latest
+    command: ["server", "-s3", "-dir=/data", "-s3.port=9000"]
     environment:
-      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-risk_minio}
-      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-risk_minio_secret}
       TZ: ${TZ:-Asia/Shanghai}
     ports:
-      - "${MINIO_PORT:-9000}:9000"
-      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+      - "${MINIO_PORT:-9000}:9000"   # S3 API（对外端口沿用 MINIO_PORT 语义）
+      - "9333:9333"                   # master（健康检查/管理）
     volumes:
-      - risk-minio-data:/data
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://127.0.0.1:9000/minio/health/live"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-      start_period: 10s
+      - risk-seaweedfs-data:/data
     restart: unless-stopped
+    networks:
+      - risk-stack
 
   redis:
     image: public.ecr.aws/docker/library/redis:7.2.5-alpine
@@ -215,7 +209,7 @@ services:
 volumes:
   risk-postgres-data:
   risk-milvus-data:
-  risk-minio-data:
+  risk-seaweedfs-data:
   risk-redis-data:
 ```
 
@@ -317,7 +311,7 @@ backend/app/storage/milvus/
 - 查询先 PG 白名单（灾种/区域/时间/指标过滤）再进 Milvus，减少无效语义召回；
 - 稀疏检索用 BM25 Function 生成的 `sparse_vector`，无需额外训练。
 
-## 8. MinIO 落地
+## 8. 对象存储落地（S3 兼容：SeaweedFS / MinIO / 云 OSS）
 
 ### 8.1 三个 bucket（复用设计文档 7.4）
 
@@ -329,12 +323,12 @@ backend/app/storage/milvus/
 
 图注与图片对应：提取图片时同步提取图注文本存入 `image_metadata.caption`，并按所在小节关联 `chunk_id`；图片与灾种的对应关系存 PG `image_disaster` 表。
 
-### 8.2 实现（`backend/app/storage/minio/`）
+### 8.2 实现（`backend/app/storage/minio/`，S3 兼容客户端）
 
 ```text
 backend/app/storage/minio/
   __init__.py
-  client.py     # minio SDK 连接（MINIO_ENDPOINT / ACCESS / SECRET / SECURE）
+  client.py     # minio SDK 连接任意 S3 兼容端点（默认 SeaweedFS，生产 MinIO/云 OSS）
   buckets.py    # ensure_bucket / put_object / presigned_url / delete_prefix
 ```
 
@@ -347,9 +341,9 @@ backend/app/storage/minio/
 ## 9. 三存储关联与一致性（复用设计文档 7.5）
 
 - 统一以 **`case_id` 为全局主键**，二级关联 `chunk_id` / `image_id` / `snapshot_id`；
-- 写入顺序：**先 PG**（拿到 `case_id`/`chunk_id`）→ **Milvus** → **MinIO** → 元数据回写 PG；
+- 写入顺序：**先 PG**（拿到 `case_id`/`chunk_id`）→ **Milvus** → **对象存储** → 元数据回写 PG；
 - 任一步失败：`build_task.status=failed`，可整体重跑该 PDF；
-- 幂等重建：同一 `case_code` 重建时，先 PG 级联删除 + Milvus 按 `case_id` 删 + MinIO 按前缀删，再全量写入；
+- 幂等重建：同一 `case_code` 重建时，先 PG 级联删除 + Milvus 按 `case_id` 删 + 对象存储按前缀删，再全量写入；
 - `build_task` 状态机：`pending → parsing → pg_done → vector_done → minio_done → done / failed`。
 
 ---
@@ -366,16 +360,16 @@ resource/*.pdf
     └─ 语义边界项 → metric_review（pending）
  4. 写 PG（先，事务内）
  5. 领域层按个例切分生成 TextChunk → 稠密向量（text-embedding-v4）+ BM25 稀疏向量 → 写 Milvus 混合索引（次）
- 6. 提取图件 → 上传 MinIO（再次）
+ 6. 提取图件 → 上传对象存储（SeaweedFS，再次）
  7. image_metadata 回写 PG
- 8. 可选快照 → MinIO case-snapshots + snapshot 表
+ 8. 可选快照 → 对象存储 case-snapshots + snapshot 表
  9. build_task 置 done；人工复核 metric_review → confirmed 后正式生效
 ```
 
 **小步实施顺序（建议）**：
-1. `docker compose up -d`（一键启动 postgres / milvus / minio / redis / attu），健康检查通过；
+1. `docker compose up -d`（一键启动 postgres / milvus / seaweedfs / redis / attu），健康检查通过；
 2. `alembic upgrade head`，种子数据写入；
-3. milvus / minio 初始化（collection / bucket）；
+3. milvus / 对象存储 初始化（collection / bucket）；
 4. builder 先只跑 **1 个 PDF**（如 1 月），检查 PG 数据 + review 清单；
 5. 全量 7 份 PDF，24 个过程入库。
 
@@ -384,7 +378,7 @@ resource/*.pdf
 ## 11. 与运行期的关系
 
 运行时（agents / api）**只读**存储：
-- 意图解析（query_intent）出结构化条件 → PG 过滤出 `case_id` 白名单 → Milvus 语义召回 + 白名单过滤 → 融合排序 → 答案组装（引用 PG 指标值、MinIO 图件预签名 URL、PG 预警）；
+- 意图解析（query_intent）出结构化条件 → PG 过滤出 `case_id` 白名单 → Milvus 语义召回 + 白名单过滤 → 融合排序 → 答案组装（引用 PG 指标值、对象存储图件预签名 URL、PG 预警）；
 - 运行时不再调用抽取，保证速度与稳定。
 
 ---
@@ -395,7 +389,7 @@ resource/*.pdf
 |---|---|---|
 | 1 | 补 `.env` + `compose.yaml` + 起三存储 | 环境就绪 |
 | 2 | `core/config.py` 扩展 + Alembic 初始化 + `0001_base` 迁移 | PG Schema 就绪 |
-| 3 | `storage/milvus` + `storage/minio` 初始化 | 集合/桶就绪 |
+| 3 | `storage/milvus` + `storage/minio`（S3 兼容）初始化 | 集合/桶就绪 |
 | 4 | `storage/postgres` 仓库 + builder 小步（1 个 PDF） | 首个过程入库 |
 | 5 | 全量构建 + 人工复核清单 | 24 个过程入库 |
 
@@ -405,7 +399,7 @@ resource/*.pdf
 
 - Milvus standalone 内存需求（≥8G），需在 Docker Desktop 资源设置里确认；
 - `text-embedding-v4` 输出维度需实测后定 collection schema；
-- 图件提取方式（PDF 内嵌图片 vs 页面截图）影响 MinIO 对象质量，需先试点；
+- 图件提取方式（PDF 内嵌图片 vs 页面截图）影响图件对象质量，需先试点；
 - 旧分支 compose 的 `DATABASE_URL` 使用 `postgresql+psycopg://risk:...@postgres:5432/risk`，本重建沿用该命名与凭据；
 - `.env` 中 `DASHSCOPE_API_KEY` 重复，建议清理；
 - 生产切云服务时，密钥走环境变量 / 密钥管理，不入库。

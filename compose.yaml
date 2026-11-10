@@ -52,25 +52,18 @@ services:
     networks:
       - risk-stack
 
-  # MinIO：对象存储（图件/快照）
-  minio:
-    image: minio/minio:latest
-    command: ["server", "/data", "--console-address", ":9001"]
+  # SeaweedFS：S3 兼容对象存储（图件/快照；本地镜像源禁 minio，用 SeaweedFS 替代，
+  # 生产可换 MinIO / 云 OSS，S3 API 不变，只改端点）
+  seaweedfs:
+    image: chrislusf/seaweedfs:latest
+    command: ["server", "-s3", "-dir=/data", "-s3.port=9000"]
     environment:
-      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-risk_minio}
-      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-risk_minio_secret}
       TZ: ${TZ:-Asia/Shanghai}
     ports:
-      - "${MINIO_PORT:-9000}:9000"
-      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+      - "${MINIO_PORT:-9000}:9000"   # S3 API（对外端口沿用 MINIO_PORT 语义）
+      - "9333:9333"                   # master（健康检查/管理）
     volumes:
-      - risk-minio-data:/data
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://127.0.0.1:9000/minio/health/live"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-      start_period: 10s
+      - risk-seaweedfs-data:/data
     restart: unless-stopped
     networks:
       - risk-stack
@@ -109,7 +102,7 @@ services:
 volumes:
   risk-postgres-data:
   risk-milvus-data:
-  risk-minio-data:
+  risk-seaweedfs-data:
   risk-redis-data:
 
 networks:
