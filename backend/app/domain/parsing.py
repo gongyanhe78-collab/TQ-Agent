@@ -221,7 +221,7 @@ def parse_pdf_text(text: str, source_pdf: str = "", year: int = 2025) -> list[Pa
             weather_facts=body[:500] or title,
             confidence=1.0,
         )
-        parsed = ParsedCase(case=case)
+        parsed = ParsedCase(case=case, full_text=body)
         for code in disaster_codes:
             parsed.disasters.append(CaseDisaster(
                 disaster_name=code,

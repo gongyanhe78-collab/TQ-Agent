@@ -217,6 +217,7 @@ class ParsedCase:
 
     参数说明：
         case: 个例主体。
+        full_text: 过程完整正文（LLM 指标抽取与分块向量化使用）。
         disasters: 灾种关联列表。
         regions: 区域关联列表。
         metrics: 指标值列表。
@@ -226,6 +227,7 @@ class ParsedCase:
     """
 
     case: CaseRecord
+    full_text: str = ""
     disasters: list[CaseDisaster] = field(default_factory=list)
     regions: list[CaseRegion] = field(default_factory=list)
     metrics: list[CaseMetricValue] = field(default_factory=list)

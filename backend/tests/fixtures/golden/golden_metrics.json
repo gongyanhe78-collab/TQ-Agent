@@ -1,0 +1,333 @@
+[
+  {
+    "source_pdf": "FST2025-4.pdf",
+    "title": "4月 16-18日大风、沙尘、霜冻和降水过程",
+    "metrics": [
+      {
+        "metric_code": "wind_speed_ge_threshold_count",
+        "threshold": 8,
+        "stat_count": 429,
+        "occurred_on": "2025-04-16",
+        "source_text": "共429站出现8级以上大风天气"
+      },
+      {
+        "metric_code": "wind_gust_max_speed",
+        "value": 34.5,
+        "location": "娄烦林钟山",
+        "occurred_on": "2025-04-16",
+        "source_text": "最大值出现在娄烦林钟山,达到34.5m/s"
+      },
+      {
+        "metric_code": "wind_gust_max_scale",
+        "scale": "12 级",
+        "location": "娄烦林钟山",
+        "occurred_on": "2025-04-16",
+        "source_text": "风力等级达12级"
+      },
+      {
+        "metric_code": "wind_speed_ge_threshold_count",
+        "threshold": 8,
+        "stat_count": 38,
+        "occurred_on": "2025-04-17",
+        "source_text": "共38站出现8级以上大风天气"
+      },
+      {
+        "metric_code": "wind_gust_max_speed",
+        "value": 25,
+        "location": "五台山东台鸿门岩",
+        "occurred_on": "2025-04-17",
+        "source_text": "最大值出现在五台山东台鸿门岩，达到25m/s"
+      },
+      {
+        "metric_code": "wind_gust_max_scale",
+        "scale": "10 级",
+        "location": "五台山东台鸿门岩",
+        "occurred_on": "2025-04-17",
+        "source_text": "达到25m/s（10级）"
+      }
+    ]
+  },
+  {
+    "source_pdf": "FST2025-5.pdf",
+    "title": "5 月 2日雷暴大风天气过程",
+    "metrics": [
+      {
+        "metric_code": "wind_speed_ge_threshold_count",
+        "threshold": 12,
+        "stat_count": 4,
+        "source_text": "风力超过12级以上的有4站"
+      },
+      {
+        "metric_code": "wind_gust_max_speed",
+        "value": 37.4,
+        "source_text": "（37.4 m/s）"
+      },
+      {
+        "metric_code": "wind_speed_ge_threshold_count",
+        "threshold": 11,
+        "stat_count": 20,
+        "source_text": "风力在11级及以上的有20站"
+      },
+      {
+        "metric_code": "wind_speed_ge_threshold_count",
+        "threshold": 10,
+        "stat_count": 70,
+        "source_text": "风力在10级及以上的有70站"
+      },
+      {
+        "metric_code": "wind_speed_ge_threshold_count",
+        "threshold": 9,
+        "stat_count": 187,
+        "source_text": "风力在9级及以上的有187站"
+      },
+      {
+        "metric_code": "wind_speed_ge_threshold_count",
+        "threshold": 8,
+        "stat_count": 391,
+        "source_text": "风力在8级及以上的有391站"
+      }
+    ]
+  },
+  {
+    "source_pdf": "FST2025-3.pdf",
+    "title": "3 月 25～28 日沙尘、寒潮、雨雪天气过程",
+    "metrics": [
+      {
+        "metric_code": "wind_max_speed",
+        "value": 18.4,
+        "location": "五台山中台",
+        "source_text": "最大五台山中台18.4m/s"
+      },
+      {
+        "metric_code": "wind_gust_max_scale",
+        "scale": "6-8 级",
+        "source_text": "极大风6-8级"
+      },
+      {
+        "metric_code": "wind_gust_max_scale",
+        "scale": "9-10 级",
+        "source_text": "山区9-10级"
+      },
+      {
+        "metric_code": "wind_gust_max_speed",
+        "value": 25.7,
+        "location": "五台山",
+        "source_text": "最大五台山25.7m/s"
+      },
+      {
+        "metric_code": "visibility_min",
+        "value": 1.3,
+        "occurred_on": "2025-03-25",
+        "source_text": "最低能见度25日1.3km"
+      },
+      {
+        "metric_code": "visibility_min",
+        "value": 0.6,
+        "occurred_on": "2025-03-26",
+        "source_text": "26日0.6km"
+      },
+      {
+        "metric_code": "visibility_min",
+        "value": 2.86,
+        "occurred_on": "2025-03-27",
+        "location": "中部",
+        "source_text": "27日中部最小水平能见度2.86km"
+      },
+      {
+        "metric_code": "visibility_min",
+        "value": 0.96,
+        "occurred_on": "2025-03-28",
+        "location": "南部",
+        "source_text": "28日南部最小水平能见度为0.96km"
+      },
+      {
+        "metric_code": "temp_drop_max",
+        "value": 16,
+        "occurred_on": "2025-03-27",
+        "source_text": "27日最低气温下降幅度最大超16℃"
+      },
+      {
+        "metric_code": "temp_drop_total_range",
+        "value": 14.6,
+        "occurred_on": "2025-03-28",
+        "source_text": "28日降温14.6℃"
+      },
+      {
+        "metric_code": "temp_drop_total_range",
+        "value": 11.4,
+        "occurred_on": "2025-03-29",
+        "source_text": "29日降温11.4℃"
+      },
+      {
+        "metric_code": "temp_drop_total_range",
+        "min_value": 4,
+        "max_value": 16,
+        "source_text": "过程降温幅度在4-16℃"
+      },
+      {
+        "metric_code": "temp_drop_max",
+        "value": 18.7,
+        "location": "晋中太谷郭里站",
+        "source_text": "晋中太谷郭里站降温18.7℃"
+      }
+    ]
+  },
+  {
+    "source_pdf": "FST2025-5.pdf",
+    "title": "5 月 21~22日暴雨天气过程",
+    "metrics": [
+      {
+        "metric_code": "precipitation_total_range",
+        "min_value": 0.1,
+        "max_value": 50.7,
+        "source_text": "降水量介于0.1～50.7mm"
+      },
+      {
+        "metric_code": "precipitation_county_count",
+        "stat_count": 1351,
+        "source_text": "共1351站出现降水"
+      },
+      {
+        "metric_code": "wind_speed_ge_threshold_count",
+        "threshold": 8,
+        "stat_count": 140,
+        "source_text": "140站出现8级以上大风"
+      },
+      {
+        "metric_code": "wind_gust_max_speed",
+        "value": 30.7,
+        "location": "岚县上明",
+        "source_text": "最大出现在岚县上明30.7m/s"
+      },
+      {
+        "metric_code": "precipitation_total_range",
+        "min_value": 0.1,
+        "max_value": 85.2,
+        "source_text": "降水量介于0.1-85.2mm"
+      },
+      {
+        "metric_code": "precipitation_county_count",
+        "stat_count": 2437,
+        "source_text": "共2437站出现降水"
+      },
+      {
+        "metric_code": "rainstorm_station_count",
+        "stat_count": 5,
+        "source_text": "国家站5站暴雨"
+      },
+      {
+        "metric_code": "precipitation_total_max",
+        "value": 59.7,
+        "location": "天镇",
+        "source_text": "最大天镇59.7mm"
+      },
+      {
+        "metric_code": "rainstorm_station_count",
+        "stat_count": 45,
+        "source_text": "区域站45站暴雨"
+      },
+      {
+        "metric_code": "precipitation_total_max",
+        "value": 85.2,
+        "source_text": "最大区域站降水量85.2mm"
+      },
+      {
+        "metric_code": "wind_speed_ge_threshold_count",
+        "threshold": 8,
+        "stat_count": 77,
+        "source_text": "77站出现8级以上大风"
+      },
+      {
+        "metric_code": "wind_gust_max_speed",
+        "value": 28.1,
+        "location": "潞城老顶山",
+        "source_text": "最大出现在潞城老顶山28.1m/s"
+      },
+      {
+        "metric_code": "precipitation_total_max",
+        "value": 100,
+        "stat_count": 2,
+        "source_text": "2站超过100mm"
+      },
+      {
+        "metric_code": "hourly_max_rain_intensity",
+        "value": 27.2,
+        "location": "襄汾",
+        "source_text": "国家站最大襄汾27.2mm/h"
+      },
+      {
+        "metric_code": "hourly_max_rain_intensity",
+        "value": 38.7,
+        "location": "盐湖凤凰谷",
+        "source_text": "区域站最大盐湖凤凰谷38.7mm/h"
+      },
+      {
+        "metric_code": "short_duration_heavy_rain_hours",
+        "stat_count": 6,
+        "source_text": "国家站6站"
+      },
+      {
+        "metric_code": "short_duration_heavy_rain_hours",
+        "stat_count": 123,
+        "source_text": "区域站123站"
+      }
+    ]
+  },
+  {
+    "source_pdf": "FST2025-7.pdf",
+    "title": "7 月 23-26日北部暴雨过程",
+    "metrics": [
+      {
+        "metric_code": "precipitation_total_max",
+        "value": 303,
+        "location": "天镇李二口气象观测站",
+        "source_text": "过程累计降水量最高达303mm，出现在大同市天镇李二口气象观测站"
+      },
+      {
+        "metric_code": "precipitation_total_max",
+        "value": 205.5,
+        "location": "大同市阳高",
+        "source_text": "国家站最大累计降水量为205.5mm，出现在大同市阳高"
+      },
+      {
+        "metric_code": "precipitation_avg",
+        "value": 50,
+        "source_text": "大同、忻州全市的平均降水量均超过50mm"
+      },
+      {
+        "metric_code": "precipitation_total_max",
+        "value": 177.7,
+        "source_text": "区域站最大日降水量增强到177.7mm"
+      },
+      {
+        "metric_code": "short_duration_heavy_rain_hours",
+        "stat_count": 412,
+        "source_text": "共出现412站次的短时强降水"
+      },
+      {
+        "metric_code": "short_duration_heavy_rain_hours",
+        "stat_count": 373,
+        "threshold": 20,
+        "source_text": "20-40mm/h的短时强降水出现373站次"
+      },
+      {
+        "metric_code": "short_duration_heavy_rain_hours",
+        "stat_count": 14,
+        "threshold": 50,
+        "source_text": "14站次50mm/h以上的短时强降水共出现14站次"
+      },
+      {
+        "metric_code": "hourly_max_rain_intensity",
+        "value": 69.9,
+        "location": "阳泉郊区曹家掌",
+        "occurred_on": "2025-07-25",
+        "source_text": "最大小时降水量为69.9mm，出现在25日16时的区域站阳泉郊区曹家掌"
+      },
+      {
+        "metric_code": "wind_gust_max_scale",
+        "scale": "8-10 级",
+        "source_text": "还出现了8-10级的雷暴大风"
+      }
+    ]
+  }
+]

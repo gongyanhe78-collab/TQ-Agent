@@ -24,6 +24,11 @@ METRIC_KEYWORD_MAP: dict[str, str] = {
     "积雪深度": "snow_depth_max",
     "能见度": "visibility_min",
     "高温": "temp_max",
+    "雷暴大风": "wind_gust_max_speed",
+    "短时强降水": "short_duration_heavy_rain_hours",
+    "大风": "wind_gust_max_speed",
+    "风力等级": "wind_gust_max_scale",
+    "风力": "wind_gust_max_scale",
     "CAPE": "cape_max",
     "K 指数": "k_index_max",
     "BLI": "bli_min",
@@ -59,6 +64,10 @@ _VALUE_UNIT_RE = re.compile(
 )
 # 等级形态："达到 X 级" / "X 级"。
 _SCALE_RE = re.compile(r"(-?\d+(?:\.\d+)?)\s*级")
+# 等级阈值统计："X 级以上的有 N 站" / "风力在 X 级及以上的有 N 站"。
+_LEVEL_STAT_RE = re.compile(
+    r"(\d+(?:\.\d+)?)\s*级(?:以上|及以上)\s*的?有?\s*(\d+)\s*站"
+)
 # 统计形态："共 N 站/县市/县（市、区）"。
 _COUNT_RE = re.compile(r"共\s*(\d+)\s*(?:站|个|县市|县（市、区）)")
 # 阈值形态："X 级以上" / "≥X"。
@@ -87,7 +96,7 @@ def extract_metrics(text: str) -> list[CaseMetricValue]:
             continue
         key = (
             f"{code}|{metric.value}|{metric.min_value}|{metric.max_value}"
-            f"|{metric.scale}|{metric.location}"
+            f"|{metric.scale}|{metric.threshold}|{metric.stat_count}|{metric.location}"
         )
         if key in seen:
             continue
@@ -136,7 +145,16 @@ def _build_metric(code: str, line: str) -> CaseMetricValue | None:
         _fill_location_and_scope(metric, line)
         return metric
 
-    # 2) 等级形态：X 级（如 "达到 8 级"）；同句含数值时一并记录（如 "39.7m/s（13级）"）
+    # 2) 等级阈值统计：X 级以上的有 N 站（如 "12 级以上的有 4 站"）
+    level_stat_m = _LEVEL_STAT_RE.search(line)
+    if level_stat_m:
+        metric.metric_code = "wind_speed_ge_threshold_count"
+        metric.threshold = float(level_stat_m.group(1))
+        metric.stat_count = int(level_stat_m.group(2))
+        _fill_location_and_scope(metric, line)
+        return metric
+
+    # 3) 等级形态：X 级（如 "达到 8 级"）；同句含数值时一并记录（如 "39.7m/s（13级）"）
     scale_m = _SCALE_RE.search(line)
     if scale_m:
         metric.scale = f"{scale_m.group(1)} 级"
@@ -146,7 +164,7 @@ def _build_metric(code: str, line: str) -> CaseMetricValue | None:
         _fill_location_and_scope(metric, line)
         return metric
 
-    # 3) 统计形态：共 N 站/县市 + 阈值（如 "共 116 县市出现 5 级以上大风"）
+    # 4) 统计形态：共 N 站/县市 + 阈值（如 "共 116 县市出现 5 级以上大风"）
     count_m = _COUNT_RE.search(line)
     if count_m:
         metric.metric_code = COUNT_METRIC_MAP.get(code, code)
@@ -157,7 +175,7 @@ def _build_metric(code: str, line: str) -> CaseMetricValue | None:
         _fill_location_and_scope(metric, line)
         return metric
 
-    # 4) 单值形态：带单位的数字（如 "极大风速 39.7 m/s"）
+    # 5) 单值形态：带单位的数字（如 "极大风速 39.7 m/s"）
     unit_m = _UNIT_RE.search(line)
     if unit_m:
         metric.value = float(unit_m.group(1))

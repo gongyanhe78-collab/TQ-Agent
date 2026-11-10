@@ -1,5 +1,7 @@
 """领域层：词表、数据模型与文本解析（零依赖，仅标准库）。"""
 
+from .disaster_profile import DISASTER_METRIC_PROFILE, profile_for_disasters
+from .llm_extractor import extract_metrics_hybrid, merge_metrics
 from .metrics_parser import extract_metrics
 from .models import (
     CaseDisaster,
@@ -51,4 +53,7 @@ __all__ = [
     # 解析
     "split_sections", "split_processes", "extract_date_range",
     "extract_disaster_types", "extract_metrics", "parse_pdf_text", "infer_report_month",
+    # 画像与混合抽取
+    "DISASTER_METRIC_PROFILE", "profile_for_disasters",
+    "extract_metrics_hybrid", "merge_metrics",
 ]
