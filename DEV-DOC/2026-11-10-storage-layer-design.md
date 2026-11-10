@@ -368,8 +368,8 @@ resource/*.pdf
 
 **小步实施顺序（建议）**：
 1. `docker compose up -d`（一键启动 postgres / milvus / seaweedfs / redis / attu），健康检查通过；
-2. `alembic upgrade head`，种子数据写入；
-3. milvus / 对象存储 初始化（collection / bucket）；
+2. `python scripts/init_storage.py`，完成 PG 迁移、种子数据、Milvus collection 与对象存储 bucket；
+3. 检查初始化结果中的 18 张表、2 个 collection、3 个 bucket；
 4. builder 先只跑 **1 个 PDF**（如 1 月），检查 PG 数据 + review 清单；
 5. 全量 7 份 PDF，24 个过程入库。
 
@@ -403,3 +403,30 @@ resource/*.pdf
 - 旧分支 compose 的 `DATABASE_URL` 使用 `postgresql+psycopg://risk:...@postgres:5432/risk`，本重建沿用该命名与凭据；
 - `.env` 中 `DASHSCOPE_API_KEY` 重复，建议清理；
 - 生产切云服务时，密钥走环境变量 / 密钥管理，不入库。
+
+---
+
+## 14. 当前实现状态（2026-11-10）
+
+已完成存储层初始化，尚未写入业务个例数据：
+
+| 项目 | 当前状态 |
+|---|---|
+| PostgreSQL | Alembic `0001_core_schema` + `0002_images_build_review` 已执行，共 18 张表（含 `alembic_version`） |
+| PostgreSQL 种子 | 17 个标准灾种、56 条灾种家族关系、22 个区域、34 个区域别名、39 个指标定义 |
+| Milvus | `case_embedding`（稠密）、`chunk_embedding`（稠密 + 稀疏 BM25）已创建 |
+| 对象存储 | `case-images`、`case-snapshots`、`build-artifacts` 三个 bucket 已创建 |
+| 业务数据 | 仍为空；Builder 尚未实现，24 个过程、165 个文本块尚未入库 |
+
+初始化入口：
+
+```powershell
+python -m pip install -r requirements.txt
+docker compose up -d
+python scripts/init_storage.py
+```
+
+说明：
+- 宿主机运行 Python 时 `.env` 的 `MILVUS_URI` 使用 `http://localhost:19530`；未来后端容器内运行时改为 `http://milvus:19530`。
+- `chunk_embedding` 的稠密维度由 `MILVUS_DENSE_DIM` 控制，当前默认 1024，必须与 `text-embedding-v4` 实际输出一致。
+- 初始化是幂等的：重复执行不会重复创建表、collection 或 bucket，也不会重复插入字典数据。

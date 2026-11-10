@@ -1,0 +1,9 @@
+# 重建版后端依赖（按阶段逐步补充）
+python-dotenv==1.2.3
+pypdf==6.19.0
+requests==2.34.2
+minio==7.2.20
+SQLAlchemy==2.0.36
+alembic==1.14.0
+psycopg[binary]==3.2.3
+pymilvus==2.5.18

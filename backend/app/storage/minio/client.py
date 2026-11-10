@@ -1,0 +1,23 @@
+"""S3 兼容对象存储客户端构造。"""
+
+from __future__ import annotations
+
+from minio import Minio
+
+from app.core.config import Settings
+
+
+def build_object_client(settings: Settings) -> Minio:
+    """构造 S3 兼容客户端。
+
+    参数说明：
+        settings: 项目配置，提供 endpoint、访问密钥与 secure 开关。
+    返回：
+        Minio 客户端；本地 SeaweedFS、MinIO 与云 OSS 均使用同一接口。
+    """
+    return Minio(
+        endpoint=settings.object_endpoint,
+        access_key=settings.object_access_key,
+        secret_key=settings.object_secret_key,
+        secure=settings.object_secure,
+    )
