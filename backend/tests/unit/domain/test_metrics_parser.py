@@ -59,6 +59,42 @@ class TestMetricExtraction(unittest.TestCase):
         self.assertEqual(len(temp), 1)
         self.assertEqual(temp[0].value, -10.5)
 
+    def test_level_wind_count_not_scale(self):
+        """“共116县市出现5级以上大风”应抽为阈值计数，而不是风力等级。"""
+        metrics = extract_metrics("全省共116县市出现5 级以上大风天气")
+
+        self.assertEqual(len(metrics), 1)
+        self.assertEqual(metrics[0].metric_code, "wind_speed_ge_threshold_count")
+        self.assertEqual(metrics[0].threshold, 5.0)
+        self.assertEqual(metrics[0].stat_count, 116)
+
+    def test_snow_depth_threshold_count(self):
+        """“积雪深度≥5cm 有8站”应抽为积雪阈值计数。"""
+        metrics = extract_metrics("25日08时观测积雪深度≧5cm 的有8站")
+
+        self.assertEqual(len(metrics), 1)
+        self.assertEqual(metrics[0].metric_code, "snow_ge_5_count")
+        self.assertEqual(metrics[0].threshold, 5.0)
+        self.assertEqual(metrics[0].stat_count, 8)
+
+    def test_precipitable_water_is_not_precipitation(self):
+        """“整层可降水量”不是地面降水量，应跳过。"""
+        metrics = extract_metrics("山西南部整层可降水量达 15mm以上")
+        self.assertEqual(metrics, [])
+
+    def test_average_precipitation_maps_to_avg_metric(self):
+        """“平均降水量7.3毫米”应映射到平均降水量。"""
+        metrics = extract_metrics("全省平均降水量7.3毫米")
+
+        self.assertEqual(len(metrics), 1)
+        self.assertEqual(metrics[0].metric_code, "precipitation_avg")
+        self.assertEqual(metrics[0].value, 7.3)
+
+    def test_temperature_drop_count_is_not_below_zero_count(self):
+        """“117个县均出现降温”不能误映射为 0℃ 以下县数。"""
+        metrics = extract_metrics("全省共117个县（市、区）均出现降温")
+        self.assertEqual(metrics, [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -6,7 +6,7 @@ import re
 from datetime import date
 from typing import Optional
 
-from .chunking import build_text_chunks
+from .chunking import build_text_chunks, metric_source_text, weather_facts_text
 from .metrics_parser import extract_metrics
 from .models import CaseDisaster, CaseRecord, CaseRegion, ParsedCase
 from .taxonomy import STANDARD_DISASTER_TYPES, scan_regions
@@ -209,7 +209,6 @@ def parse_pdf_text(text: str, source_pdf: str = "", year: int = 2025) -> list[Pa
             start, end = extract_date_range(body[:300], year)
         if start is None and report_month is not None:
             start, end = extract_date_range(title, year, default_month=report_month)
-        primary, disaster_codes = extract_disaster_types(title, body)
         month = start.month if start else None
         case = CaseRecord(
             title=title,
@@ -223,19 +222,21 @@ def parse_pdf_text(text: str, source_pdf: str = "", year: int = 2025) -> list[Pa
             confidence=1.0,
         )
         parsed = ParsedCase(case=case, full_text=body)
+        parsed.chunks = build_text_chunks(parsed)
+        evidence_text = weather_facts_text(parsed)
+        primary, disaster_codes = extract_disaster_types(title, evidence_text)
         for code in disaster_codes:
             parsed.disasters.append(CaseDisaster(
                 disaster_name=code,
                 is_primary=(code == primary),
                 source_text=title if code in title else body[:80],
             ))
-        for name, kind in scan_regions(title + "\n" + body[:500]):
+        for name, kind in scan_regions(title + "\n" + evidence_text[:500]):
             parsed.regions.append(CaseRegion(
                 region_name=name,
                 scope="whole" if kind == "province" else "partial",
                 source_text=title,
             ))
-        parsed.metrics = extract_metrics(body)
-        parsed.chunks = build_text_chunks(parsed)
+        parsed.metrics = extract_metrics(metric_source_text(parsed))
         parsed_cases.append(parsed)
     return parsed_cases

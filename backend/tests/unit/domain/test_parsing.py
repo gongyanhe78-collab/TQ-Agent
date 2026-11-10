@@ -98,6 +98,25 @@ class TestProcessSplitting(unittest.TestCase):
         self.assertEqual(len(cases), 1)
         self.assertEqual(cases[0].case.start_date, date(2025, 1, 23))
 
+    def test_metrics_and_disasters_ignore_summary_and_forecast_sections(self):
+        """小结与预报检验中的数字/灾种不应混入个例实况。"""
+        text = (
+            "一、1 月 11日降雪天气过程\n"
+            "1.天气实况\n全省出现降雪天气。\n"
+            "2.预报偏差分析\n模式预报TS评分显示降水量10-15mm。\n"
+            "3.小结\n影响山西的天气为寒潮、大风、降雪和雾霾，"
+            "全省降水量介于0.1～23.5毫米之间。\n"
+            "二、预报服务情况\n预警列表\n"
+        )
+
+        cases = parse_pdf_text(text, source_pdf="FST2025-1.pdf")
+
+        self.assertEqual(len(cases), 1)
+        disasters = {item.disaster_name for item in cases[0].disasters}
+        self.assertEqual(disasters, {"降雪"})
+        metric_codes = {item.metric_code for item in cases[0].metrics}
+        self.assertNotIn("precipitation_total_range", metric_codes)
+
 
 if __name__ == "__main__":
     unittest.main()

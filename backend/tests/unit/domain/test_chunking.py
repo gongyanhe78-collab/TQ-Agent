@@ -121,6 +121,24 @@ class TestChunkTitleAndType(unittest.TestCase):
         self.assertEqual(chunks[0].chunk_type, "weather_facts")
         self.assertIn("影响系统 高空槽、副高、低空切变线", chunks[0].content)
 
+    def test_circulation_form_and_model_verification_headings(self):
+        """“环流形式”应归为环流，“模式检验”应归为预报。"""
+        body = (
+            "1.天气实况\n甲。\n"
+            "2.环流形式演变及特征\n乙。\n"
+            "3.模式检验\n丙。\n"
+            "4.小结\n丁。\n"
+        )
+
+        chunks = build_text_chunks(
+            ParsedCase(case=CaseRecord(title=CASE_TITLE), full_text=body)
+        )
+
+        self.assertEqual(
+            [chunk.chunk_type for chunk in chunks],
+            ["weather_facts", "circulation", "forecast", "summary"],
+        )
+
 
 class TestChunkSplitting(unittest.TestCase):
     """长文应按上限切分，并在相邻块之间重叠一句。"""

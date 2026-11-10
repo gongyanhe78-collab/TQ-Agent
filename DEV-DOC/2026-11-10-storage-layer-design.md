@@ -408,7 +408,7 @@ resource/*.pdf
 
 ## 14. 当前实现状态（2026-11-10）
 
-已完成存储层初始化，尚未写入业务个例数据：
+已完成存储层初始化，并用 1 月 PDF 完成业务小步验证：
 
 | 项目 | 当前状态 |
 |---|---|
@@ -416,7 +416,7 @@ resource/*.pdf
 | PostgreSQL 种子 | 17 个标准灾种、56 条灾种家族关系、22 个区域、34 个区域别名、39 个指标定义 |
 | Milvus | `case_embedding`（稠密）、`chunk_embedding`（稠密 + 稀疏 BM25）已创建 |
 | 对象存储 | `case-images`、`case-snapshots`、`build-artifacts` 三个 bucket 已创建 |
-| 业务数据 | 仍为空；Builder 尚未实现，24 个过程、165 个文本块尚未入库 |
+| 业务数据 | 1 月 PDF 已入库：3 个过程、26 个文本块、26 个向量、49 条指标；其余 6 份 PDF 与图片尚未构建 |
 
 初始化入口：
 
@@ -430,3 +430,43 @@ python scripts/init_storage.py
 - 宿主机运行 Python 时 `.env` 的 `MILVUS_URI` 使用 `http://localhost:19530`；未来后端容器内运行时改为 `http://milvus:19530`。
 - `chunk_embedding` 的稠密维度由 `MILVUS_DENSE_DIM` 控制，当前默认 1024，必须与 `text-embedding-v4` 实际输出一致。
 - 初始化是幂等的：重复执行不会重复创建表、collection 或 bucket，也不会重复插入字典数据。
+
+---
+
+## 15. Builder 小步验证（2026-11-10，1 月 PDF）
+
+已实现单 PDF Builder：
+
+```text
+PDF 读取
+ → 领域层过程切分/灾种/区域/文本块
+ → 规则 + LLM 指标抽取
+ → PostgreSQL（case_record/case_disaster/case_region/case_metric_value/text_chunk）
+ → text-embedding-v4（1024 维）
+ → Milvus chunk_embedding（稠密 + BM25 稀疏）
+```
+
+1 月 PDF 实际结果：
+
+| 项目 | 结果 |
+|---|---:|
+| 个例 | 3 |
+| 文本块 | 26（weather_facts 5 / circulation 13 / forecast 7 / summary 1） |
+| Milvus 向量 | 26 |
+| 指标 | 49（7 / 14 / 28） |
+| 模式评分/可降水量/降温误入大风噪声 | 0 |
+
+复现命令：
+
+```powershell
+python scripts/build_pdf.py "resource/山西省2025年1月天气过程总结.pdf"
+python scripts/verify_pdf_build.py "resource/山西省2025年1月天气过程总结.pdf"
+```
+
+详细核对结果见 `DEV-DOC/2026-11-10-builder-january-pdf-verification.md`。
+
+当前未完成项：
+- 其余 6 份 PDF 尚未构建；
+- 图片提取、图注绑定、SeaweedFS 上传与 `image_disaster` 回写尚未实现；
+- `metric_review` 表已建，但尚未自动生成复核清单；
+- 1 月 PDF 的少量指标仍存在统计口径重叠，需要后续人工复核。

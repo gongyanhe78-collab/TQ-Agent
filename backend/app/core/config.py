@@ -56,6 +56,9 @@ class Settings:
             S3 兼容对象存储连接参数（本地 SeaweedFS，生产 MinIO/云 OSS）。
         object_bucket_images/object_bucket_snapshots/object_bucket_artifacts:
             三类对象存储 bucket 名称。
+        dashscope_api_key/dashscope_base_url: DashScope OpenAI 兼容接口配置。
+        dashscope_chat_model/dashscope_embedding_model: 对话与向量模型名称。
+        embedding_batch_size: 单次向量请求的文本条数。
     """
 
     project_root: Path
@@ -81,6 +84,11 @@ class Settings:
     object_bucket_images: str
     object_bucket_snapshots: str
     object_bucket_artifacts: str
+    dashscope_api_key: str
+    dashscope_base_url: str
+    dashscope_chat_model: str
+    dashscope_embedding_model: str
+    embedding_batch_size: int
 
     @classmethod
     def from_env(cls, dotenv_path: Path | None = PROJECT_ROOT / ".env") -> "Settings":
@@ -130,6 +138,18 @@ class Settings:
             object_bucket_artifacts=_env_value(
                 "MINIO_BUCKET_ARTIFACTS", "build-artifacts"
             ),
+            dashscope_api_key=_env_value("DASHSCOPE_API_KEY", ""),
+            dashscope_base_url=_env_value(
+                "DASHSCOPE_BASE_URL",
+                "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            ),
+            dashscope_chat_model=_env_value(
+                "DASHSCOPE_CHAT_MODEL", "qwen3.7-flash"
+            ),
+            dashscope_embedding_model=_env_value(
+                "DASHSCOPE_EMBEDDING_MODEL", "text-embedding-v4"
+            ),
+            embedding_batch_size=_env_int("DASHSCOPE_EMBEDDING_BATCH_SIZE", 4),
         )
 
     @property

@@ -37,6 +37,11 @@ class TestSettings(unittest.TestCase):
             "MINIO_BUCKET_IMAGES": "images",
             "MINIO_BUCKET_SNAPSHOTS": "snapshots",
             "MINIO_BUCKET_ARTIFACTS": "artifacts",
+            "DASHSCOPE_API_KEY": "test-key",
+            "DASHSCOPE_BASE_URL": "https://example.com/v1",
+            "DASHSCOPE_CHAT_MODEL": "chat-model",
+            "DASHSCOPE_EMBEDDING_MODEL": "embedding-model",
+            "DASHSCOPE_EMBEDDING_BATCH_SIZE": "8",
         }
 
         with patch.dict(os.environ, env, clear=True):
@@ -60,6 +65,11 @@ class TestSettings(unittest.TestCase):
         self.assertEqual(settings.object_bucket_images, "images")
         self.assertEqual(settings.object_bucket_snapshots, "snapshots")
         self.assertEqual(settings.object_bucket_artifacts, "artifacts")
+        self.assertEqual(settings.dashscope_api_key, "test-key")
+        self.assertEqual(settings.dashscope_base_url, "https://example.com/v1")
+        self.assertEqual(settings.dashscope_chat_model, "chat-model")
+        self.assertEqual(settings.dashscope_embedding_model, "embedding-model")
+        self.assertEqual(settings.embedding_batch_size, 8)
 
     def test_boolean_and_default_values(self):
         """未配置时应使用安全的本地默认值。"""

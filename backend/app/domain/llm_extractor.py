@@ -20,6 +20,7 @@ import requests
 from dotenv import load_dotenv
 
 from .disaster_profile import profile_for_disasters
+from .chunking import metric_source_text
 from .metrics_parser import extract_metrics
 from .models import CaseMetricValue, ParsedCase
 from .taxonomy import METRIC_DEFINITIONS
@@ -45,7 +46,7 @@ def extract_metrics_hybrid(case: ParsedCase, use_llm: bool = True) -> list[CaseM
     返回：
         合并后的指标值列表（规则锚点在前，LLM 增量在后）。
     """
-    body = case.full_text or case.case.weather_facts
+    body = metric_source_text(case)
     rule_metrics = extract_metrics(body)
     if not use_llm or not _API_KEY or not body:
         return rule_metrics
@@ -171,6 +172,7 @@ def parse_llm_response(content: str) -> list[CaseMetricValue]:
         "short_duration_heavy_rain_hours", "precipitation_county_count",
         "temp_below_0_count", "temp_below_neg20_count", "temp_ge_35_count",
         "temp_37_40_count", "snow_ge_5_count", "wind_speed_ge_threshold_count",
+        "wind_county_ge_5",
     }
     metrics: list[CaseMetricValue] = []
     for item in data.get("metrics", []) or []:
@@ -200,6 +202,12 @@ def parse_llm_response(content: str) -> list[CaseMetricValue]:
         ):
             metric.stat_count = int(metric.value)
             metric.value = None
+        if (
+            metric.metric_code == "wind_county_ge_5"
+            and metric.threshold is not None
+            and abs(metric.threshold - 5.0) > 1e-6
+        ):
+            metric.metric_code = "wind_speed_ge_threshold_count"
         metrics.append(metric)
     return metrics
 
@@ -220,13 +228,15 @@ def merge_metrics(
     返回：
         合并列表。
     """
-    merged = list(rule_metrics)
-    seen = {_dedup_key(m) for m in rule_metrics}
-    for m in llm_metrics:
+    valid_rule = [m for m in rule_metrics if _is_valid_metric(m)]
+    valid_llm = [m for m in llm_metrics if _is_valid_metric(m)]
+    merged = list(valid_rule)
+    seen = {_dedup_key(m) for m in valid_rule}
+    for m in valid_llm:
         key = _dedup_key(m)
         if key in seen:
             continue
-        if _merge_into_rule(rule_metrics, m):
+        if _merge_into_rule(valid_rule, m):
             continue
         seen.add(key)
         merged.append(m)
@@ -243,14 +253,13 @@ def _merge_into_rule(rule_metrics: list[CaseMetricValue], m: CaseMetricValue) ->
         是否已合并进规则条目（True 表示无需新增）。
     """
     for r in rule_metrics:
-        if r.metric_code != m.metric_code:
+        if not _codes_equivalent(r.metric_code, m.metric_code):
             continue
-        same_value = (
-            (r.value is not None and m.value is not None and abs(r.value - m.value) < 1e-6)
-            or (r.scale and m.scale and r.scale == m.scale)
-            or (r.threshold is not None and m.threshold is not None and r.threshold == m.threshold)
-        )
-        if not same_value:
+        if not _same_metric_value(r, m):
+            continue
+        if not _compatible(r.location, m.location):
+            continue
+        if not _compatible(r.occurred_on, m.occurred_on):
             continue
         if m.location and not r.location:
             r.location = m.location
@@ -260,6 +269,114 @@ def _merge_into_rule(rule_metrics: list[CaseMetricValue], m: CaseMetricValue) ->
             r.source_text = m.source_text
         return True
     return False
+
+
+def _same_metric_value(left: CaseMetricValue, right: CaseMetricValue) -> bool:
+    """判断两个条目是否表达同一个核心数值。"""
+    if (
+        left.value is not None
+        and right.value is not None
+        and abs(left.value - right.value) < 1e-6
+    ):
+        return True
+    if (
+        left.min_value is not None
+        and left.max_value is not None
+        and right.min_value is not None
+        and right.max_value is not None
+        and abs(left.min_value - right.min_value) < 1e-6
+        and abs(left.max_value - right.max_value) < 1e-6
+    ):
+        return True
+    if right.value is not None and any(
+        bound is not None and abs(right.value - bound) < 1e-6
+        for bound in (left.min_value, left.max_value)
+    ):
+        return True
+    if left.value is not None and any(
+        bound is not None and abs(left.value - bound) < 1e-6
+        for bound in (right.min_value, right.max_value)
+    ):
+        return True
+    if (
+        left.threshold is not None
+        and right.threshold is not None
+        and abs(left.threshold - right.threshold) < 1e-6
+        and (left.stat_count is None or right.stat_count is None or left.stat_count == right.stat_count)
+    ):
+        return True
+    if (
+        left.stat_count is not None
+        and right.stat_count is not None
+        and left.stat_count == right.stat_count
+        and (
+            left.threshold is None
+            or right.threshold is None
+            or abs(left.threshold - right.threshold) < 1e-6
+        )
+    ):
+        return True
+    return bool(left.scale and right.scale and left.scale.replace(" ", "") == right.scale.replace(" ", ""))
+
+
+def _compatible(left: object, right: object) -> bool:
+    """元数据一方缺失时兼容，双方都存在时必须相等。"""
+    return left is None or right is None or left == right
+
+
+def _codes_equivalent(left: str, right: str) -> bool:
+    """判断两个指标 code 是否属于同一语义组。"""
+    if left == right:
+        return True
+    groups = (
+        {"wind_speed_ge_threshold_count", "wind_county_ge_5"},
+    )
+    return any(left in group and right in group for group in groups)
+
+
+def _is_valid_metric(metric: CaseMetricValue) -> bool:
+    """过滤规则/LLM 中可识别的语义错位与模式检验噪声。"""
+    text = metric.source_text or ""
+    code = metric.metric_code
+    if any(
+        keyword in text
+        for keyword in ("TS 评分", "模式预报", "准确率检验", "整层可降水量", "可降水量")
+    ):
+        return False
+    if code == "wind_gust_max_speed" and metric.value is None and metric.scale:
+        return False
+    if code in {"wind_speed_ge_threshold_count", "wind_county_ge_5"}:
+        if "风" not in text or "均出现降温" in text:
+            return False
+    if code == "hourly_max_rain_intensity" and "雪强" in text and "雨强" not in text:
+        return False
+    if code == "temp_drop_24h_max" and any(
+        keyword in text for keyword in ("较前两日", "48h", "48 小时")
+    ):
+        return False
+    if code == "temp_drop_total_range" and any(
+        keyword in text for keyword in ("较前一日", "24h", "24 小时")
+    ):
+        return False
+    if code == "temp_drop_total_range" and metric.stat_count is not None:
+        return False
+    if (
+        code == "temp_drop_total_range"
+        and metric.value is not None
+        and metric.min_value is None
+        and metric.max_value is None
+        and "站" in text
+        and ("大于等于" in text or "以上" in text)
+    ):
+        return False
+    if code == "temp_min" and metric.value is not None:
+        temperatures = [
+            float(value)
+            for value in re.findall(r"(-?\d+(?:\.\d+)?)\s*℃", text)
+        ]
+        if temperatures and metric.value > min(temperatures) + 1e-6:
+            return False
+    return True
 
 
 def _dedup_key(m: CaseMetricValue) -> str:

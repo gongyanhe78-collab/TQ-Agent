@@ -2,6 +2,7 @@
 
 import sys
 import unittest
+from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
@@ -37,6 +38,19 @@ class TestParseLlmResponse(unittest.TestCase):
         self.assertEqual(metrics[0].stat_count, 45)
         self.assertIsNone(metrics[0].value)
 
+    def test_wind_county_threshold_normalization(self):
+        """6/7 级大风县市数应归一到通用阈值计数。"""
+        content = (
+            '{"metrics": [{"metric_code": "wind_county_ge_5", '
+            '"threshold": 6, "stat_count": 103}]}'
+        )
+        metrics = parse_llm_response(content)
+
+        self.assertEqual(len(metrics), 1)
+        self.assertEqual(metrics[0].metric_code, "wind_speed_ge_threshold_count")
+        self.assertEqual(metrics[0].threshold, 6.0)
+        self.assertEqual(metrics[0].stat_count, 103)
+
     def test_unknown_code_filtered(self):
         """未知 metric_code 被过滤。"""
         content = '{"metrics": [{"metric_code": "not_exist", "value": 1}]}'
@@ -69,6 +83,159 @@ class TestMergeMetrics(unittest.TestCase):
         merged = merge_metrics(rule, llm)
         self.assertEqual(len(merged), 1)
         self.assertEqual(merged[0].location, "天镇")
+
+    def test_merge_range_and_value_duplicate(self):
+        """规则区间与 LLM 同区间应合并，并补全地点。"""
+        rule = [
+            CaseMetricValue(
+                metric_code="precipitation_total_range",
+                value=3.2,
+                min_value=0.1,
+                max_value=3.2,
+            )
+        ]
+        llm = [
+            CaseMetricValue(
+                metric_code="precipitation_total_range",
+                min_value=0.1,
+                max_value=3.2,
+                location="大同、朔州、忻州",
+            )
+        ]
+
+        merged = merge_metrics(rule, llm)
+
+        self.assertEqual(len(merged), 1)
+        self.assertEqual(merged[0].location, "大同、朔州、忻州")
+
+    def test_merge_rejects_scale_only_wind_gust(self):
+        """6级/7级大风统计不能作为极大风速值。"""
+        llm = [
+            CaseMetricValue(
+                metric_code="wind_gust_max_speed",
+                scale="6 级",
+                source_text="103县市出现6级以上大风天气",
+            )
+        ]
+        self.assertEqual(merge_metrics([], llm), [])
+
+    def test_merge_rejects_wind_count_without_wind(self):
+        """降温县数不能误映射为大风阈值计数。"""
+        llm = [
+            CaseMetricValue(
+                metric_code="wind_speed_ge_threshold_count",
+                stat_count=117,
+                source_text="全省共117个县（市、区）均出现降温",
+            )
+        ]
+        self.assertEqual(merge_metrics([], llm), [])
+
+    def test_merge_rejects_wind_count_when_caption_mentions_wind(self):
+        """图注含“极大风速实况”但正文是降温时，仍不能算大风站数。"""
+        llm = [
+            CaseMetricValue(
+                metric_code="wind_speed_ge_threshold_count",
+                stat_count=117,
+                source_text="图15（f）极大风速实况；全省共117个县均出现降温",
+            )
+        ]
+        self.assertEqual(merge_metrics([], llm), [])
+
+    def test_merge_rejects_upper_bound_as_temp_min(self):
+        """温度区间的高值不能作为最低气温。"""
+        llm = [
+            CaseMetricValue(
+                metric_code="temp_min",
+                value=-2.7,
+                source_text="最低气温介于-25.6℃（新荣）～-2.7℃（永济）之间",
+            )
+        ]
+        self.assertEqual(merge_metrics([], llm), [])
+
+    def test_merge_rejects_snow_intensity_as_rain_intensity(self):
+        """小时最大雪强不能映射为小时最大雨强。"""
+        llm = [
+            CaseMetricValue(
+                metric_code="hourly_max_rain_intensity",
+                value=3.0,
+                source_text="小时最大雪强在芮城，达3mm/h",
+            )
+        ]
+        self.assertEqual(merge_metrics([], llm), [])
+
+    def test_merge_same_count_fills_date(self):
+        """同 code 同计数的规则与 LLM 条目应合并并补日期。"""
+        rule = [
+            CaseMetricValue(
+                metric_code="temp_below_0_count",
+                stat_count=117,
+                source_text="最低气温在0℃以下",
+            )
+        ]
+        llm = [
+            CaseMetricValue(
+                metric_code="temp_below_0_count",
+                stat_count=117,
+                occurred_on=date(2025, 1, 11),
+                source_text="最低气温在0℃以下",
+            )
+        ]
+
+        merged = merge_metrics(rule, llm)
+
+        self.assertEqual(len(merged), 1)
+        self.assertEqual(str(merged[0].occurred_on), "2025-01-11")
+
+    def test_merge_equivalent_wind_count_codes(self):
+        """两个等价的大风阈值计数 code 应合并为一条。"""
+        rule = [
+            CaseMetricValue(
+                metric_code="wind_speed_ge_threshold_count",
+                threshold=5.0,
+                stat_count=116,
+                source_text="全省共116县市出现5级以上大风天气",
+            )
+        ]
+        llm = [
+            CaseMetricValue(
+                metric_code="wind_county_ge_5",
+                threshold=5.0,
+                stat_count=116,
+                source_text="全省共116县市出现5级以上大风天气",
+            )
+        ]
+        self.assertEqual(len(merge_metrics(rule, llm)), 1)
+
+    def test_merge_keeps_different_wind_thresholds(self):
+        """站数相同但阈值不同的两条大风统计不能合并。"""
+        rule = [
+            CaseMetricValue(
+                metric_code="wind_speed_ge_threshold_count",
+                threshold=5.0,
+                stat_count=100,
+                source_text="5级以上大风100站",
+            )
+        ]
+        llm = [
+            CaseMetricValue(
+                metric_code="wind_county_ge_5",
+                threshold=6.0,
+                stat_count=100,
+                source_text="6级以上大风100站",
+            )
+        ]
+        self.assertEqual(len(merge_metrics(rule, llm)), 2)
+
+    def test_merge_rejects_drop_threshold_as_range(self):
+        """“降温大于等于12℃有7站”不能伪造成过程降温幅度范围。"""
+        llm = [
+            CaseMetricValue(
+                metric_code="temp_drop_total_range",
+                value=12.0,
+                source_text="降温幅度大于等于12℃有7 站",
+            )
+        ]
+        self.assertEqual(merge_metrics([], llm), [])
 
 
 class TestRuleLevelStats(unittest.TestCase):

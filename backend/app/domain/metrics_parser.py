@@ -9,6 +9,8 @@ from .models import CaseMetricValue
 # 主题词 → 指标 code 映射（句子中出现主题词时，把句中数字归入对应指标）。
 # 顺序无关，扫描时按词长降序保证长词（如"极大风速"）优先于子串。
 METRIC_KEYWORD_MAP: dict[str, str] = {
+    "平均降水量": "precipitation_avg",
+    "过程最大降水量": "precipitation_total_max",
     "极大风速": "wind_gust_max_speed",
     "风速": "wind_gust_max_speed",
     "最大风速": "wind_max_speed",
@@ -72,8 +74,24 @@ _LEVEL_STAT_RE = re.compile(
 _COUNT_RE = re.compile(r"共\s*(\d+)\s*(?:站|个|县市|县（市、区）)")
 # 阈值形态："X 级以上" / "≥X"。
 _THRESHOLD_RE = re.compile(r"(?:≥|大于等于|达到)?\s*(-?\d+(?:\.\d+)?)\s*(?:级|m/s|mm|℃|cm)\s*以上")
+# 积雪阈值统计："积雪深度≥5cm 的有8站"。
+_SNOW_GE_RE = re.compile(
+    r"积雪深度\s*(?:≥|大于等于|≧|>=)\s*(\d+(?:\.\d+)?)\s*cm.*?(?:有)?\s*(\d+)\s*站"
+)
 # 地点形态：全角/半角括号内地点，或"出现在/位于 X"。
 _LOCATION_RE = re.compile(r"[（(]([\u4e00-\u9fa5]{2,8})[）)]|(?:出现在|位于)\s*([\u4e00-\u9fa5]{2,8})")
+
+# 模式检验、可降水量等不是个例灾害实况指标，直接跳过。
+_NOISE_KEYWORDS = (
+    "整层可降水量",
+    "可降水量",
+    "TS 评分",
+    "模式预报",
+    "准确率检验",
+    "晴雨预报",
+    "CMA_",
+    "ECMWF",
+)
 
 
 def extract_metrics(text: str) -> list[CaseMetricValue]:
@@ -88,6 +106,8 @@ def extract_metrics(text: str) -> list[CaseMetricValue]:
     results: list[CaseMetricValue] = []
     seen: set[str] = set()
     for line in _split_lines(text):
+        if any(keyword in line for keyword in _NOISE_KEYWORDS):
+            continue
         code = _match_keyword(line)
         if code is None:
             continue
@@ -136,6 +156,15 @@ def _build_metric(code: str, line: str) -> CaseMetricValue | None:
     """
     metric = CaseMetricValue(metric_code=code, source_text=line)
 
+    # 0) 积雪阈值统计：积雪深度≥5cm 的有8站。
+    snow_m = _SNOW_GE_RE.search(line)
+    if snow_m:
+        metric.metric_code = "snow_ge_5_count"
+        metric.threshold = float(snow_m.group(1))
+        metric.stat_count = int(snow_m.group(2))
+        _fill_location_and_scope(metric, line)
+        return metric
+
     # 1) 区间形态：数字～数字 + 单位（如 "0.1～23.5 毫米"）
     range_m = _RANGE_RE.search(line)
     if range_m:
@@ -154,24 +183,30 @@ def _build_metric(code: str, line: str) -> CaseMetricValue | None:
         _fill_location_and_scope(metric, line)
         return metric
 
-    # 3) 等级形态：X 级（如 "达到 8 级"）；同句含数值时一并记录（如 "39.7m/s（13级）"）
+    # 3) 统计形态优先于等级，避免“5级以上大风”被误抽为风力等级。
+    count_m = _COUNT_RE.search(line)
+    if count_m:
+        metric.metric_code = COUNT_METRIC_MAP.get(code, code)
+        if metric.metric_code == "temp_below_0_count" and "0℃" not in line:
+            return None
+        if metric.metric_code == "temp_ge_35_count" and "35℃" not in line:
+            return None
+        if metric.metric_code == "temp_drop_total_range":
+            return None
+        metric.stat_count = int(count_m.group(1))
+        thr_m = _THRESHOLD_RE.search(line)
+        if thr_m:
+            metric.threshold = float(thr_m.group(1))
+        _fill_location_and_scope(metric, line)
+        return metric
+
+    # 4) 等级形态：X 级（如 "达到 8 级"）；同句含数值时一并记录（如 "39.7m/s（13级）"）
     scale_m = _SCALE_RE.search(line)
     if scale_m:
         metric.scale = f"{scale_m.group(1)} 级"
         value_m = _VALUE_UNIT_RE.search(line)
         if value_m:
             metric.value = float(value_m.group(1))
-        _fill_location_and_scope(metric, line)
-        return metric
-
-    # 4) 统计形态：共 N 站/县市 + 阈值（如 "共 116 县市出现 5 级以上大风"）
-    count_m = _COUNT_RE.search(line)
-    if count_m:
-        metric.metric_code = COUNT_METRIC_MAP.get(code, code)
-        metric.stat_count = int(count_m.group(1))
-        thr_m = _THRESHOLD_RE.search(line)
-        if thr_m:
-            metric.threshold = float(thr_m.group(1))
         _fill_location_and_scope(metric, line)
         return metric
 

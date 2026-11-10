@@ -31,11 +31,18 @@ _SECTION_TYPE_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
     (
         "circulation",
-        ("环流形势", "流型配置", "天气成因", "影响系统", "环流分析"),
+        ("环流形势", "环流形式", "流型配置", "天气成因", "影响系统", "环流分析"),
     ),
     (
         "forecast",
-        ("预报偏差", "预报及服务难点", "预报预警服务情况", "预报服务", "预报情况"),
+        (
+            "预报偏差",
+            "预报及服务难点",
+            "预报预警服务情况",
+            "预报服务",
+            "预报情况",
+            "模式检验",
+        ),
     ),
     ("warning", ("预警服务", "预警发布", "预警情况")),
     ("summary", ("小结", "总结", "过程小结", "摘要")),
@@ -208,3 +215,23 @@ def build_text_chunks(parsed_case: ParsedCase) -> list[TextChunk]:
             )
         seq_by_type[chunk_type] = seq
     return chunks
+
+
+def chunk_text_by_types(parsed_case: ParsedCase, chunk_types: set[str]) -> str:
+    """拼接指定类型的文本块，供灾种/指标抽取限定证据范围。"""
+    text = "\n".join(
+        chunk.content
+        for chunk in parsed_case.chunks
+        if chunk.chunk_type in chunk_types
+    )
+    return text or parsed_case.full_text
+
+
+def metric_source_text(parsed_case: ParsedCase) -> str:
+    """指标抽取只使用实况与环流分析，排除预报检验和小结。"""
+    return chunk_text_by_types(parsed_case, {"weather_facts", "circulation"})
+
+
+def weather_facts_text(parsed_case: ParsedCase) -> str:
+    """灾种与区域抽取只使用天气实况，避免小结中的泛化描述污染个例。"""
+    return chunk_text_by_types(parsed_case, {"weather_facts"})
