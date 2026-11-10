@@ -1,0 +1,86 @@
+# 虚拟环境
+.venv
+.venv/
+venv/
+env/
+ENV/
+
+# Python 缓存
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# IDE 配置
+.idea/
+.vscode/
+
+# 环境变量
+.env
+.env.local
+.env.*
+!.env.example
+
+# 数据库文件
+*.sqlite3
+*.db
+*.sqlite
+
+# 向量数据库和索引
+data/document_index/
+data/document_images/
+data/image_metadata.json
+data/standard_cases.json
+data/index/
+
+# 原始资料文件
+resource/
+*.pdf
+*.whl
+
+# 其他常见忽略
+*.log
+.DS_Store
+node_modules/
+
+# 构建产物
+frontend/dist/
+
+# 临时文件
+weather_qa_results.json
+*.tmp
+*.bak
+
+# 本地 AI 工具与代理生成文件
+.agents/
+.claude/
+.superpowers/
+
+# 运行数据与日志
+runtime/
+**/runtime/
+logs/
+**/logs/
+.codex_tmp/
+
+# 本地演示截图和测试输出
+tmp/
+backend/tests/outputs/
+backend/tests/**/artifacts/
+backend/tests/**/*.png
+backend/tests/**/*.pdf
+
+# 数据库备份产物
+backups/
+
+# 数据库与缓存
+*.sqlite3
+*.sqlite3-*
+*.db
+*.sqlite
+data/numba_cache/
