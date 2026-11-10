@@ -95,6 +95,18 @@ class TestMetricExtraction(unittest.TestCase):
         metrics = extract_metrics("全省共117个县（市、区）均出现降温")
         self.assertEqual(metrics, [])
 
+    def test_extract_multiple_gust_level_ranges(self):
+        """“极大风6-8级，山区9-10级”应抽出两个等级区间。"""
+        metrics = extract_metrics("极大风6-8级，山区9-10级")
+        scales = sorted(
+            item.scale for item in metrics if item.metric_code == "wind_gust_max_scale"
+        )
+        self.assertEqual(scales, ["6-8 级", "9-10 级"])
+
+    def test_average_wind_level_is_not_gust_scale(self):
+        """“过程平均风力4-7级”不是极大风等级。"""
+        self.assertEqual(extract_metrics("过程平均风力4-7级"), [])
+
 
 if __name__ == "__main__":
     unittest.main()

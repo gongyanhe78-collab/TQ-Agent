@@ -58,6 +58,14 @@ def build_images_for_pdf(
             caption_to_disasters(
                 figure.caption,
                 {item.disaster_name for item in parsed_case.disasters},
+                next(
+                    (
+                        item.disaster_name
+                        for item in parsed_case.disasters
+                        if item.is_primary
+                    ),
+                    None,
+                ),
             )
             if parsed_case
             else []

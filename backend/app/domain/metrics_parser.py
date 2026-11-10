@@ -78,6 +78,10 @@ _THRESHOLD_RE = re.compile(r"(?:≥|大于等于|达到)?\s*(-?\d+(?:\.\d+)?)\s*
 _SNOW_GE_RE = re.compile(
     r"积雪深度\s*(?:≥|大于等于|≧|>=)\s*(\d+(?:\.\d+)?)\s*cm.*?(?:有)?\s*(\d+)\s*站"
 )
+# 极大风等级区间："6-8级" / "9～10级"。
+_WIND_LEVEL_RANGE_RE = re.compile(
+    r"(\d+(?:\.\d+)?)\s*[-～~]\s*(\d+(?:\.\d+)?)\s*级"
+)
 # 地点形态：全角/半角括号内地点，或"出现在/位于 X"。
 _LOCATION_RE = re.compile(r"[（(]([\u4e00-\u9fa5]{2,8})[）)]|(?:出现在|位于)\s*([\u4e00-\u9fa5]{2,8})")
 
@@ -108,6 +112,16 @@ def extract_metrics(text: str) -> list[CaseMetricValue]:
     for line in _split_lines(text):
         if any(keyword in line for keyword in _NOISE_KEYWORDS):
             continue
+        if "平均风力" in line:
+            continue
+        range_metrics = _extract_wind_level_ranges(line)
+        if range_metrics:
+            for metric in range_metrics:
+                key = f"{metric.metric_code}|{metric.scale}|{metric.source_text}"
+                if key not in seen:
+                    seen.add(key)
+                    results.append(metric)
+            continue
         code = _match_keyword(line)
         if code is None:
             continue
@@ -123,6 +137,22 @@ def extract_metrics(text: str) -> list[CaseMetricValue]:
         seen.add(key)
         results.append(metric)
     return results
+
+
+def _extract_wind_level_ranges(line: str) -> list[CaseMetricValue]:
+    """抽取“极大风/山区”的多个等级区间。"""
+    if not any(keyword in line for keyword in ("极大风", "山区")):
+        return []
+    if any(keyword in line for keyword in ("站", "县市")):
+        return []
+    return [
+        CaseMetricValue(
+            metric_code="wind_gust_max_scale",
+            scale=f"{lower}-{upper} 级",
+            source_text=line,
+        )
+        for lower, upper in _WIND_LEVEL_RANGE_RE.findall(line)
+    ]
 
 
 def _split_lines(text: str) -> list[str]:

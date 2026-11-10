@@ -36,6 +36,13 @@ def main() -> int:
             """,
             (pdf_path.name,),
         ).fetchall()
+        db_case_ids = [
+            row[0]
+            for row in connection.execute(
+                "SELECT case_id::text FROM case_record WHERE source_pdf = %s ORDER BY case_code",
+                (pdf_path.name,),
+            ).fetchall()
+        ]
         db_chunks = connection.execute(
             """
             SELECT r.case_code, c.chunk_type, count(*)
@@ -84,6 +91,15 @@ def main() -> int:
             """,
             (pdf_path.name,),
         ).fetchone()[0]
+        review_count = connection.execute(
+            """
+            SELECT count(*)
+            FROM metric_review mr
+            JOIN case_record r ON r.case_id = mr.case_id
+            WHERE r.source_pdf = %s AND mr.status = 'pending'
+            """,
+            (pdf_path.name,),
+        ).fetchone()[0]
 
     case_codes = [row[0] for row in db_cases]
     client = build_milvus_client(settings)
@@ -94,6 +110,12 @@ def main() -> int:
             output_fields=["chunk_id"],
             limit=10000,
         ) if case_codes else []
+        case_vectors = client.query(
+            collection_name="case_embedding",
+            filter=f"case_id in {json.dumps(db_case_ids, ensure_ascii=False)}",
+            output_fields=["case_id"],
+            limit=1000,
+        ) if db_case_ids else []
     finally:
         client.close()
 
@@ -106,6 +128,7 @@ def main() -> int:
         "source_chunk_count": source_chunks,
         "db_chunk_count": db_chunk_total,
         "milvus_vector_count": len(vectors),
+        "milvus_case_vector_count": len(case_vectors),
         "case_match": [case.case.title for case in parsed] == [row[1] for row in db_cases],
         "chunk_count_match": source_chunks == db_chunk_total,
         "cases": [
@@ -135,6 +158,7 @@ def main() -> int:
         "image_caption_count": image_stats[1],
         "monthly_image_count": image_stats[2],
         "image_disaster_count": image_disaster_count,
+        "metric_review_count": review_count,
     }
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0 if result["case_match"] and result["chunk_count_match"] else 1

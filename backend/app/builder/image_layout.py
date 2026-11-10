@@ -125,8 +125,8 @@ def caption_to_image_type(caption: str) -> str:
         ("radar", ("雷达", "回波", "反射率")),
         ("satellite", ("卫星", "云图", "红外", "可见光")),
         ("precipitation", ("降水", "雨量", "累计降水", "短时强降水")),
+        ("synoptic", ("环流", "形势", "海平面气压", "位势高度")),
         ("wind", ("大风", "阵风", "风速", "极大风", "风场", "风廓线")),
-        ("synoptic", ("环流", "形势", "500hPa", "700hPa", "850hPa", "海平面气压")),
         ("temperature", ("高温", "气温", "温度", "变温", "低温")),
         ("warning", ("预警", "风险")),
     )
@@ -136,18 +136,24 @@ def caption_to_image_type(caption: str) -> str:
     return "synoptic"
 
 
-def caption_to_disasters(caption: str, case_disasters: set[str]) -> list[str]:
+def caption_to_disasters(
+    caption: str,
+    case_disasters: set[str],
+    primary_disaster: str | None = None,
+) -> list[str]:
     """把图注映射到该个例已有的灾种，避免产生新灾种。
 
     参数说明：
         caption: 图注文本。
         case_disasters: 该个例已有的标准灾种集合。
+        primary_disaster: 主灾种；泛化证据图只挂主灾种。
     返回：
         图注对应的灾种列表；泛化图件回退到该个例全部灾种。
     """
     if not case_disasters:
         return []
     text = caption or ""
+    fallback = [primary_disaster] if primary_disaster else list(case_disasters)
     if "降水" in text or "雨量" in text or "雨" in text:
         for name in ("暴雨", "大暴雨", "强降水", "雨雪", "降雪"):
             if name in case_disasters:
@@ -171,5 +177,5 @@ def caption_to_disasters(caption: str, case_disasters: set[str]) -> list[str]:
         if name in text and name in case_disasters:
             return [name]
     if any(keyword in text for keyword in ("雷达", "卫星", "探空", "环流", "形势", "模式", "预报")):
-        return list(case_disasters)
-    return list(case_disasters)
+        return fallback
+    return fallback

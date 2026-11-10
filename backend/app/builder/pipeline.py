@@ -16,6 +16,7 @@ from app.storage.milvus.chunks import (
     delete_chunk_vectors,
     insert_chunk_vectors,
 )
+from app.storage.milvus.cases import delete_case_vectors
 from app.storage.postgres.build_repository import (
     create_build_task,
     update_build_task,
@@ -27,7 +28,9 @@ from app.storage.postgres.case_repository import (
 )
 
 from .embedding import DashScopeEmbeddingClient
+from .case_embedding import build_case_embeddings
 from .images import build_images_for_pdf
+from .metric_review import generate_metric_reviews
 from .pdf_reader import read_pdf_document
 
 
@@ -68,9 +71,14 @@ def build_pdf(
 
         old_case_ids = find_case_ids_by_source_pdf(settings, path.name)
         delete_chunk_vectors(settings, old_case_ids)
+        delete_case_vectors(settings, old_case_ids)
         delete_cases_by_source_pdf(settings, path.name)
 
-        inserts = [insert_parsed_case(settings, parsed_case) for parsed_case in cases]
+        inserts = []
+        review_count = 0
+        for parsed_case in cases:
+            inserts.append(insert_parsed_case(settings, parsed_case))
+            review_count += generate_metric_reviews(settings, parsed_case)
         update_build_task(settings, task_id, "pg_done", case_count=len(cases))
 
         chunks = [chunk for parsed_case in cases for chunk in parsed_case.chunks]
@@ -78,6 +86,7 @@ def build_pdf(
             [chunk.content for chunk in chunks]
         )
         vector_count = insert_chunk_vectors(settings, chunks, embeddings)
+        case_vector_result = build_case_embeddings(settings, cases)
         update_build_task(settings, task_id, "vector_done", case_count=len(cases))
         image_result = build_images_for_pdf(path, document.pages, cases, settings)
         update_build_task(settings, task_id, "minio_done", case_count=len(cases))
@@ -90,6 +99,8 @@ def build_pdf(
             "case_count": len(cases),
             "chunk_count": len(chunks),
             "vector_count": vector_count,
+            "case_vector_count": case_vector_result["case_vector_count"],
+            "metric_review_count": review_count,
             "image_count": image_result["image_count"],
             "image_disaster_count": image_result["image_disaster_count"],
             "images": image_result["figures"],

@@ -193,6 +193,34 @@ def parse_llm_response(content: str) -> list[CaseMetricValue]:
             occurred_on=_to_date(item.get("occurred_on")),
             source_text=_to_str(item.get("source_text")) or "",
         )
+        if (
+            metric.metric_code == "wind_gust_max_speed"
+            and re.match(
+                r"^\s*最大(?!值|出现在|达到)[^\d]{1,20}-?\d+(?:\.\d+)?\s*m/s",
+                metric.source_text,
+            )
+        ):
+            metric.metric_code = "wind_max_speed"
+        if (
+            metric.metric_code == "wind_max_speed"
+            and ("最大出现在" in metric.source_text or "最大值出现在" in metric.source_text)
+        ):
+            metric.metric_code = "wind_gust_max_speed"
+        if (
+            metric.metric_code == "wind_gust_max_speed"
+            and metric.value is None
+            and metric.scale
+            and not any(keyword in metric.source_text for keyword in ("县市", "站"))
+        ):
+            metric.metric_code = "wind_gust_max_scale"
+        if (
+            metric.metric_code == "temp_drop_24h_max"
+            and not any(
+                keyword in metric.source_text
+                for keyword in ("24h", "24 小时", "较前一日", "前一日")
+            )
+        ):
+            metric.metric_code = "temp_drop_max"
         # 计数类指标：value 为整数且未填 stat_count 时，把 value 归位到 stat_count。
         if (
             code in count_codes
@@ -240,7 +268,44 @@ def merge_metrics(
             continue
         seen.add(key)
         merged.append(m)
-    return merged
+    return _expand_wind_level_ranges(merged)
+
+
+def _expand_wind_level_ranges(metrics: list[CaseMetricValue]) -> list[CaseMetricValue]:
+    """把风速条目中的“6-8级/9-10级”展开为等级指标。"""
+    expanded: list[CaseMetricValue] = []
+    seen_scales: set[str] = set()
+    for metric in metrics:
+        source = metric.source_text or ""
+        ranges = re.findall(
+            r"(\d+(?:\.\d+)?)\s*[-～~]\s*(\d+(?:\.\d+)?)\s*级",
+            source,
+        )
+        pseudo_level_speed = (
+            metric.metric_code == "wind_gust_max_speed"
+            and ranges
+            and "m/s" not in source
+        )
+        if not pseudo_level_speed:
+            expanded.append(metric)
+        if metric.metric_code != "wind_gust_max_speed" or not ranges:
+            continue
+        for lower, upper in ranges:
+            scale = f"{lower}-{upper} 级"
+            key = f"{scale}|{metric.location}|{metric.occurred_on}|{source}"
+            if key in seen_scales:
+                continue
+            seen_scales.add(key)
+            expanded.append(
+                CaseMetricValue(
+                    metric_code="wind_gust_max_scale",
+                    scale=scale,
+                    location=metric.location,
+                    occurred_on=metric.occurred_on,
+                    source_text=source,
+                )
+            )
+    return expanded
 
 
 def _merge_into_rule(rule_metrics: list[CaseMetricValue], m: CaseMetricValue) -> bool:

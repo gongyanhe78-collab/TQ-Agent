@@ -71,6 +71,11 @@ class TestCaptionMapping(unittest.TestCase):
         self.assertEqual(caption_to_image_type("图5 500hPa环流形势"), "synoptic")
         self.assertEqual(caption_to_image_type("图6 850hPa水汽通量散度"), "synoptic")
         self.assertEqual(caption_to_image_type("图7 风廓线图"), "wind")
+        self.assertEqual(
+            caption_to_image_type("图8 500hPa形势场，阴影为大风区"),
+            "synoptic",
+        )
+        self.assertEqual(caption_to_image_type("图9 850hPa风场及温度场"), "wind")
 
     def test_caption_disasters_follow_case_members(self):
         """图注灾种不能超出该个例已有的灾种集合。"""
@@ -80,6 +85,10 @@ class TestCaptionMapping(unittest.TestCase):
         self.assertCountEqual(
             caption_to_disasters("图3 环流形势", case_disasters),
             ["降雪", "大风", "寒潮"],
+        )
+        self.assertEqual(
+            caption_to_disasters("图3 环流形势", case_disasters, "寒潮"),
+            ["寒潮"],
         )
 
 

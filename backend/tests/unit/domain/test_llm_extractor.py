@@ -51,6 +51,86 @@ class TestParseLlmResponse(unittest.TestCase):
         self.assertEqual(metrics[0].threshold, 6.0)
         self.assertEqual(metrics[0].stat_count, 103)
 
+    def test_temp_drop_24h_without_context_normalizes_to_process_max(self):
+        """没有 24h/较前一日上下文时，归为过程最大降温。"""
+        content = (
+            '{"metrics": [{"metric_code": "temp_drop_24h_max", '
+            '"value": 16, "source_text": "27日最低气温下降幅度最大超16℃"}]}'
+        )
+        metrics = parse_llm_response(content)
+
+        self.assertEqual(metrics[0].metric_code, "temp_drop_max")
+
+    def test_temp_drop_24h_with_context_stays(self):
+        """明确写“较前一日”时保留 24h 最大降温。"""
+        content = (
+            '{"metrics": [{"metric_code": "temp_drop_24h_max", '
+            '"value": 15.4, "source_text": "最低气温较前一日下降15.4℃"}]}'
+        )
+        metrics = parse_llm_response(content)
+
+        self.assertEqual(metrics[0].metric_code, "temp_drop_24h_max")
+
+    def test_station_max_wind_normalizes_to_max_speed(self):
+        """源文“最大站点风速”应归为最大风速，而不是极大风速。"""
+        content = (
+            '{"metrics": [{"metric_code": "wind_gust_max_speed", '
+            '"value": 18.4, "source_text": "最大五台山中台18.4m/s"}]}'
+        )
+        metrics = parse_llm_response(content)
+
+        self.assertEqual(metrics[0].metric_code, "wind_max_speed")
+
+    def test_max_value_expression_stays_gust(self):
+        """“最大值出现在某站”保留极大风速语义。"""
+        content = (
+            '{"metrics": [{"metric_code": "wind_gust_max_speed", '
+            '"value": 34.5, "source_text": "最大值出现在娄烦林钟山,达到34.5m/s"}]}'
+        )
+        metrics = parse_llm_response(content)
+
+        self.assertEqual(metrics[0].metric_code, "wind_gust_max_speed")
+
+    def test_max_appears_at_station_stays_gust(self):
+        """“最大出现在某站”仍是极大风速，不能归为最大风速。"""
+        content = (
+            '{"metrics": [{"metric_code": "wind_gust_max_speed", '
+            '"value": 30.7, "source_text": "最大出现在岚县上明30.7m/s"}]}'
+        )
+        metrics = parse_llm_response(content)
+
+        self.assertEqual(metrics[0].metric_code, "wind_gust_max_speed")
+
+    def test_llm_max_speed_with_appears_at_station_normalizes_to_gust(self):
+        """LLM 若把“最大出现在某站”写成最大风速，应归回极大风速。"""
+        content = (
+            '{"metrics": [{"metric_code": "wind_max_speed", '
+            '"value": 30.7, "source_text": "最大出现在岚县上明30.7m/s"}]}'
+        )
+        metrics = parse_llm_response(content)
+
+        self.assertEqual(metrics[0].metric_code, "wind_gust_max_speed")
+
+    def test_scale_only_gust_normalizes_to_scale_metric(self):
+        """“极大风6-8级”应归为极大风速等级。"""
+        content = (
+            '{"metrics": [{"metric_code": "wind_gust_max_speed", '
+            '"scale": "6-8级", "source_text": "极大风6-8级"}]}'
+        )
+        metrics = parse_llm_response(content)
+
+        self.assertEqual(metrics[0].metric_code, "wind_gust_max_scale")
+
+    def test_scale_only_wind_count_is_not_scale_metric(self):
+        """“103县市出现6级以上大风”不能变成极大风速等级。"""
+        content = (
+            '{"metrics": [{"metric_code": "wind_gust_max_speed", '
+            '"scale": "6级", "source_text": "103县市出现6级以上大风天气"}]}'
+        )
+        metrics = parse_llm_response(content)
+
+        self.assertEqual(merge_metrics([], metrics), [])
+
     def test_unknown_code_filtered(self):
         """未知 metric_code 被过滤。"""
         content = '{"metrics": [{"metric_code": "not_exist", "value": 1}]}'
@@ -205,6 +285,33 @@ class TestMergeMetrics(unittest.TestCase):
             )
         ]
         self.assertEqual(len(merge_metrics(rule, llm)), 1)
+
+    def test_expand_wind_level_ranges(self):
+        """风速条目中的等级区间应展开为极大风速等级指标。"""
+        metric = CaseMetricValue(
+            metric_code="wind_gust_max_speed",
+            value=25.7,
+            location="五台山",
+            source_text="极大风6-8级，山区9-10级，最大五台山25.7m/s",
+        )
+        merged = merge_metrics([], [metric])
+        scales = sorted(
+            item.scale for item in merged if item.metric_code == "wind_gust_max_scale"
+        )
+        self.assertEqual(scales, ["6-8 级", "9-10 级"])
+
+    def test_drop_numeric_level_without_speed_unit(self):
+        """没有 m/s 的“极大风6-8级”不能作为风速值。"""
+        metric = CaseMetricValue(
+            metric_code="wind_gust_max_speed",
+            value=8.0,
+            source_text="极大风6-8级",
+        )
+        merged = merge_metrics([], [metric])
+        self.assertEqual(
+            [item.metric_code for item in merged],
+            ["wind_gust_max_scale"],
+        )
 
     def test_merge_keeps_different_wind_thresholds(self):
         """站数相同但阈值不同的两条大风统计不能合并。"""
