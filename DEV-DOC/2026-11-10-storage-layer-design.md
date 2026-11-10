@@ -1,0 +1,330 @@
+# 2026-11-10 存储层设计（PostgreSQL + Milvus + MinIO 落地）
+
+> 分支：`codex/rebuild`　功能参照基准：`codex/evaluation-optimization`（最新版）
+> 前置文档：`DEV-DOC/2026-11-10-data-architecture-design.md`（数据架构与三存储方案，本文档引用其第 7 章）
+> 本文档回答三个问题：① 存储层是怎么回事、要怎么做；② 需要真实抽取信息入库吗；③ 需要 Docker Desktop 吗
+
+---
+
+## 1. 存储层是怎么回事
+
+### 1.1 分层定位
+
+后端按 领域层(domain) → 存储层(storage) → 构建器(builder) → 检索/Agent(agents) → API(api) 分层：
+
+| 层 | 现状 | 职责 |
+|---|---|---|
+| domain（领域层） | ✅ 已完成 | 词表/数据模型/文本解析/指标抽取（`taxonomy.py`、`models.py`、`parsing.py`、`metrics_parser.py`、`llm_extractor.py`、`disaster_profile.py`） |
+| storage（存储层） | 本轮设计、下一轮实现 | 三存储的连接、Schema/集合/桶管理、读写仓库 |
+| builder（构建器） | 未实现 | 构建期数据流：把 domain 解析结果**预计算**写入三存储 |
+| agents / api（运行期） | 未实现 | 运行期**只读**存储，不再抽取 |
+
+存储层不是“数据库连接工具类”，而是**三存储的落地管理层**：负责连接配置、Schema 迁移、集合/桶初始化、幂等重建、一致性写入与仓库接口。
+
+### 1.2 三存储职责（复用设计文档 7.1）
+
+| 存储 | 职责 | 存什么 |
+|---|---|---|
+| PostgreSQL | 结构化事实库（**唯一权威**） | 个例、灾种/区域/指标、预警、文本分块、图件元数据、快照记录、构建任务状态、人工复核清单 |
+| Milvus | 向量检索 | 个例级向量 `case_embedding`、文本块级向量 `chunk_embedding` |
+| MinIO | 对象存储 | 图件 `case-images`、快照/导出 `case-snapshots`、构建中间产物 `build-artifacts` |
+| Redis（可选） | 缓存/会话 | 问答会话、检索缓存 |
+
+### 1.3 要怎么做（落地清单）
+
+1. 补 `.env` 存储配置（见第 4 章）；
+2. `compose.yaml` 定义 postgres / milvus / minio 服务（见第 5 章）；
+3. `backend/app/core/config.py` 扩展 `Settings`（沿用旧分支 `codex/evaluation-optimization` 的 config 模式），新增 PG / MINIO 连接配置；
+4. `backend/migrations` 用 Alembic 管理 PG Schema（当前目录为空，需初始化）；
+5. `storage/postgres`：连接池 + 仓库（case / metric / region / warning / chunk / image / build_task / review）；
+6. `storage/milvus`：collection 管理（ensure / upsert / delete_by_case / search）；
+7. `storage/minio`：bucket 管理（ensure / put / presigned_url / delete_prefix）；
+8. `builder`：PDF → domain 解析 → **先 PG、次 Milvus、再 MinIO**、元数据回写（见第 10 章）；
+9. 幂等重建：按 `case_code` 先清后写（见第 9 章）。
+
+---
+
+## 2. 需要真实抽取信息入库吗
+
+**回答：需要，但采用“构建时预计算结构化入库”，不是运行时实时抽取。**
+
+- **构建时（builder）**：对 `resource/` 7 份 PDF，用领域层的“规则 + LLM 混合抽取”（5 过程黄金标注召回率已到 92.2%）把指标、灾种、区域、预警等抽成结构化数据，写入 PG；同时切分文本块向量化进 Milvus；提取图件进 MinIO；
+- **运行时（agents/api）不抽取**：问答阶段只从 PG / Milvus / MinIO 检索，保证响应稳定、可解释、可回归——这正是“指标构建时预计算入库”的决策原因；
+- **入库的是“真实抽取信息”吗**：是。所有入库指标都带 `source_text` 原文溯源字段（黄金标注集验证时已确立），可追溯到 PDF 原文；语义边界项（剩余 4 条漏项 + 全量构建中置信度不足项）走人工复核清单确认后入库，保证权威性；
+- **为什么不能在运行时再抽**：LLM 抽取一次需数秒到数十秒，会显著拖慢问答链路；且每次抽取结果不稳定，无法做 QA 回归。
+
+---
+
+## 3. 需要 Docker Desktop 吗
+
+**回答：本地开发 / 构建阶段需要（推荐）；生产环境可以不用。**
+
+| 方式 | 适用 | 优点 | 缺点 |
+|---|---|---|---|
+| 本地 Docker Desktop + Compose | 开发、构建入库、评测 | 一键起 PG/Milvus/MinIO，版本可控，配置即代码 | 占内存（Milvus 建议 ≥8G）、首次拉镜像慢 |
+| 云服务 / 远程实例 | 生产 | 免运维、高可用、无需本地 Docker | 成本、网络、密钥管理 |
+
+**建议**：开发与构建阶段用 Docker Desktop + `compose.yaml`（postgres / milvus / minio 三个服务），通过 `.env` 切换连接地址；生产部署时把 `DATABASE_URL` / `MILVUS_URI` / `MINIO_ENDPOINT` 指向云服务即可，**代码无需改动**。
+
+注意事项：
+- Milvus 本地建议 standalone 模式（内嵌 etcd），内存 8G 以上；
+- Windows 上 Docker Desktop 需要开启 WSL2 后端；
+- 数据持久化用 named volume，避免容器重建丢数据。
+
+---
+
+## 4. 存储配置清单（.env 补齐方案）
+
+当前 `.env`（32 行）已有：`DASHSCOPE_*`、`VECTOR_BACKEND=milvus`、`MILVUS_URI=http://milvus:19530`、`WEB_SEARCH_*`、`MODEL_*`。
+**缺失需补齐**（追加到 `.env`）：
+
+```ini
+# PostgreSQL
+POSTGRES_USER=risk
+POSTGRES_PASSWORD=risk_password
+POSTGRES_DB=risk
+POSTGRES_HOST=localhost          # compose 网络内用 postgres
+POSTGRES_PORT=5432
+DATABASE_URL=postgresql+psycopg://risk:risk_password@localhost:5432/risk
+
+# MinIO
+MINIO_ENDPOINT=localhost:9000
+MINIO_ACCESS_KEY=risk_minio
+MINIO_SECRET_KEY=risk_minio_secret
+MINIO_SECURE=false               # 本地 http
+MINIO_BUCKET_IMAGES=case-images
+MINIO_BUCKET_SNAPSHOTS=case-snapshots
+MINIO_BUCKET_ARTIFACTS=build-artifacts
+
+# Milvus（已有，供参考；本机开发用 localhost）
+VECTOR_BACKEND=milvus
+MILVUS_URI=http://localhost:19530
+```
+
+注意：`MILVUS_URI` 在 compose 网络内是 `http://milvus:19530`，本机开发是 `http://localhost:19530`；统一在 `core/config.py` 读取，避免硬编码。另外 `.env` 中 `DASHSCOPE_API_KEY` 出现重复，建议清理为单份。
+
+---
+
+## 5. Docker Compose 服务定义
+
+服务名沿用旧分支（`codex/evaluation-optimization` 的 `compose.yaml`：postgres 等）。草案如下：
+
+```yaml
+services:
+  postgres:
+    image: postgres:16.4-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    ports: ["5432:5432"]
+    volumes: [pg-data:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  milvus:
+    image: milvusdb/milvus:v2.4.16
+    command: ["milvus", "run", "standalone"]
+    environment:
+      ETCD_USE_EMBED: "true"
+      COMMON_STORAGETYPE: local
+    ports: ["19530:19530", "9091:9091"]
+    volumes: [milvus-data:/var/lib/milvus]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  minio:
+    image: minio/minio:latest
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY}
+    ports: ["9000:9000", "9001:9001"]
+    volumes: [minio-data:/data]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  pg-data:
+  milvus-data:
+  minio-data:
+```
+
+补充说明：
+- 用 `${VAR}` 引用 `.env`，Compose 会自动加载；
+- 三个服务放同一 network，后端容器内用服务名访问；
+- 健康检查依赖镜像内置 curl（MinIO/Milvus 需确认；若没有可改用 python 探测或去掉 healthcheck 改为 `depends_on` + 重试等待）；
+- 可选 Redis 服务（问答会话缓存），本轮可不加。
+
+---
+
+## 6. PostgreSQL 落地
+
+### 6.1 Schema 来源
+
+复用设计文档 7.2 的表：`case_record`、`disaster_type`、`disaster_family`、`case_disaster`、`region`、`region_alias`、`case_region`、`metric_definition`、`case_metric_value`、`text_chunk`、`warning`、`case_warning`、`image_metadata`、`snapshot`、`build_task`。
+> 设计文档 7.2 的 SQL 块为基线；`metric_definition` / `case_metric_value` / `warning` / `case_warning` 的完整定义见设计文档第 5、6 章，实现时一并补全。
+
+### 6.2 迁移策略（Alembic）
+
+- `backend/migrations` 当前只有 `.gitkeep`，需要 `alembic init backend/migrations` 初始化；
+- 迁移文件按阶段拆分：`0001_base`（核心表 + 枚举字典种子数据）、`0002_review`（人工复核清单）……
+- 应用：`alembic upgrade head`；回滚：`alembic downgrade -1`；
+- 种子数据（`disaster_type` / `region` / `metric_definition`）由 `domain/taxonomy.py` 提供，作为迁移数据写入。
+
+### 6.3 人工复核清单落库（新增 `metric_review` 表）
+
+针对“语义边界”指标（当前 4 条漏项 + 未来全量构建中置信度不足项）：
+
+```sql
+CREATE TABLE metric_review (
+    review_id     UUID PRIMARY KEY,
+    case_id       UUID REFERENCES case_record(case_id),
+    metric_code   VARCHAR(32) NOT NULL,
+    extracted     JSONB NOT NULL,       -- 抽取的原始结果
+    golden_hint   JSONB,                -- 黄金/人工期望（可选）
+    status        VARCHAR(16) NOT NULL DEFAULT 'pending',  -- pending/confirmed/rejected
+    reviewed_by   VARCHAR(64),
+    reviewed_at   TIMESTAMPTZ,
+    comment       TEXT
+);
+```
+
+builder 输出 review 清单，人工确认后回写 status；被 rejected 的指标不进入 `case_metric_value`。
+
+### 6.4 仓库层结构（`backend/app/storage/postgres/`）
+
+```text
+backend/app/storage/postgres/
+  __init__.py
+  connection.py    # 连接池（psycopg / SQLAlchemy），读取 core.config
+  repositories/    # case_repo / metric_repo / region_repo / warning_repo
+                   # chunk_repo / image_repo / build_repo / review_repo
+```
+
+按 AGENTS.md 约定：每个文件 ≤250 行、职责单一、类与参数写注释。
+
+---
+
+## 7. Milvus 落地
+
+### 7.1 两个 collection（复用设计文档 7.3）
+
+- `case_embedding`：`id`(int64, auto_id)、`case_id`(varchar)、`embedding`(float_vector)；索引 HNSW、度量 COSINE；
+- `chunk_embedding`：`id`(int64, auto_id)、`chunk_id`(varchar，引用 PG `text_chunk`)、`case_id`(varchar)、`chunk_type`(varchar)、`embedding`(float_vector)；索引 HNSW、度量 COSINE。
+
+### 7.2 实现（`backend/app/storage/milvus/`）
+
+```text
+backend/app/storage/milvus/
+  __init__.py
+  client.py        # pymilvus 连接（MILVUS_URI）
+  collections.py   # ensure_collection / drop / upsert / delete_by_case_id / search
+```
+
+要点：
+- 向量维度由嵌入模型决定：`DASHSCOPE_EMBEDDING_MODEL=text-embedding-v4`（需先跑一次实测输出维度，再定 collection schema）；
+- 重建时按 `case_id` 过滤删除，保证与 PG 一致；
+- 查询先 PG 白名单（灾种/区域/时间/指标过滤）再进 Milvus，减少无效语义召回。
+
+---
+
+## 8. MinIO 落地
+
+### 8.1 三个 bucket（复用设计文档 7.4）
+
+- `case-images`：`{case_code}/{image_type}/{page}_{seq}.png`（长期保留）；例：`2025-07-03/radar/p12_01.png`；
+- `case-snapshots`：`{case_code}/{snapshot_type}/{yyyymmdd_hhmmss}.pdf`；
+- `build-artifacts`：构建中间产物（可选，不入库）。
+
+图件类型枚举（沿用旧系统 8 类）：radar / satellite / precipitation / wind / sounding / synoptic / temperature / warning。
+
+### 8.2 实现（`backend/app/storage/minio/`）
+
+```text
+backend/app/storage/minio/
+  __init__.py
+  client.py     # minio SDK 连接（MINIO_ENDPOINT / ACCESS / SECRET / SECURE）
+  buckets.py    # ensure_bucket / put_object / presigned_url / delete_prefix
+```
+
+要点：
+- 图件从 PDF 按页 / 内嵌图片提取（Poppler / pdfplumber），对象键内嵌 `case_code` 便于反推；
+- 对外访问用预签名 URL（`presigned_url`），不开放公开桶。
+
+---
+
+## 9. 三存储关联与一致性（复用设计文档 7.5）
+
+- 统一以 **`case_id` 为全局主键**，二级关联 `chunk_id` / `image_id` / `snapshot_id`；
+- 写入顺序：**先 PG**（拿到 `case_id`/`chunk_id`）→ **Milvus** → **MinIO** → 元数据回写 PG；
+- 任一步失败：`build_task.status=failed`，可整体重跑该 PDF；
+- 幂等重建：同一 `case_code` 重建时，先 PG 级联删除 + Milvus 按 `case_id` 删 + MinIO 按前缀删，再全量写入；
+- `build_task` 状态机：`pending → parsing → pg_done → vector_done → minio_done → done / failed`。
+
+---
+
+## 10. 构建期入库流程（builder）
+
+```text
+resource/*.pdf
+ 1. 文本抽取（pypdf / pdfplumber）
+ 2. 过程切分 → ParsedCase（domain/parsing.py，共 24 个过程）
+ 3. 结构化解析（规则 + LLM 混合，召回 92.2%）
+    ├─ 灾种 → case_disaster；区域 → case_region；指标 → case_metric_value
+    ├─ 预警 → warning / case_warning；摘要/实况/环流 → case_record
+    └─ 语义边界项 → metric_review（pending）
+ 4. 写 PG（先，事务内）
+ 5. 文本分块 + 向量化（text-embedding-v4）→ 写 Milvus（次）
+ 6. 提取图件 → 上传 MinIO（再次）
+ 7. image_metadata 回写 PG
+ 8. 可选快照 → MinIO case-snapshots + snapshot 表
+ 9. build_task 置 done；人工复核 metric_review → confirmed 后正式生效
+```
+
+**小步实施顺序（建议）**：
+1. `compose up postgres milvus minio`，健康检查通过；
+2. `alembic upgrade head`，种子数据写入；
+3. milvus / minio 初始化（collection / bucket）；
+4. builder 先只跑 **1 个 PDF**（如 1 月），检查 PG 数据 + review 清单；
+5. 全量 7 份 PDF，24 个过程入库。
+
+---
+
+## 11. 与运行期的关系
+
+运行时（agents / api）**只读**存储：
+- 意图解析（query_intent）出结构化条件 → PG 过滤出 `case_id` 白名单 → Milvus 语义召回 + 白名单过滤 → 融合排序 → 答案组装（引用 PG 指标值、MinIO 图件预签名 URL、PG 预警）；
+- 运行时不再调用抽取，保证速度与稳定。
+
+---
+
+## 12. 实施阶段（本轮之后）
+
+| 阶段 | 内容 | 产出 |
+|---|---|---|
+| 1 | 补 `.env` + `compose.yaml` + 起三存储 | 环境就绪 |
+| 2 | `core/config.py` 扩展 + Alembic 初始化 + `0001_base` 迁移 | PG Schema 就绪 |
+| 3 | `storage/milvus` + `storage/minio` 初始化 | 集合/桶就绪 |
+| 4 | `storage/postgres` 仓库 + builder 小步（1 个 PDF） | 首个过程入库 |
+| 5 | 全量构建 + 人工复核清单 | 24 个过程入库 |
+
+---
+
+## 13. 风险与待确认
+
+- Milvus standalone 内存需求（≥8G），需在 Docker Desktop 资源设置里确认；
+- `text-embedding-v4` 输出维度需实测后定 collection schema；
+- 图件提取方式（PDF 内嵌图片 vs 页面截图）影响 MinIO 对象质量，需先试点；
+- 旧分支 compose 的 `DATABASE_URL` 使用 `postgresql+psycopg://risk:...@postgres:5432/risk`，本重建沿用该命名与凭据；
+- `.env` 中 `DASHSCOPE_API_KEY` 重复，建议清理；
+- 生产切云服务时，密钥走环境变量 / 密钥管理，不入库。
