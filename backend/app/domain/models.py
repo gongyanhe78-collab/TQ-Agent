@@ -121,7 +121,9 @@ class TextChunk:
 
     参数说明：
         case_id: 个例标识。
+        case_code: 个例编码，如 "2025-01-01"；入库前可为 None。
         chunk_type: 分块类型：summary/weather_facts/circulation/forecast/warning。
+        title: 层级标题，格式为“过程标题 -> 小节标题”，用于个例定位。
         seq: 块序号（同一类型内从 1 开始）。
         content: 分块文本内容。
         chunk_id: 分块标识，入库时生成。
@@ -130,8 +132,10 @@ class TextChunk:
 
     chunk_type: str
     content: str
+    title: str = ""
     seq: int = 1
     case_id: Optional[str] = None
+    case_code: Optional[str] = None
     chunk_id: Optional[str] = None
     char_count: Optional[int] = None
 

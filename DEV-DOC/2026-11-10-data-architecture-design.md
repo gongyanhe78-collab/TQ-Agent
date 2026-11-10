@@ -637,7 +637,7 @@ chunk_embedding:
 
 **基本原则：一切分块都以"个例（case）"为边界，不允许跨个例合并文本；每个块必须能定位到自己的个例。**
 
-1. **切分单元**：每个 `ParsedCase` 独立切分，生成自己的 `TextChunk` 列表（领域层 `TextChunk` 模型已定义，生成函数待实现）；
+1. **切分单元**：每个 `ParsedCase` 独立切分，生成自己的 `TextChunk` 列表（领域层 `chunking.py::build_text_chunks()` 已实现，`parsing.py::parse_pdf_text()` 会自动填充 `ParsedCase.chunks`）；
 2. **块标题（title）与个例定位**：
    - 每个 chunk 带 **层级标题** `title` = `过程标题 -> 小节标题`，如 `7月28日高温灾害 -> 实况描述`；无小节标题时仅 `过程标题`；
    - 每个 chunk 都带 **个例定位**：`case_id` + `case_code` + `title`（title 内含过程标题），可独立反查属于哪个个例、哪个小节；
@@ -653,6 +653,8 @@ chunk_embedding:
    - **图注与图片一一对应**：图注文本存入 `image_metadata.caption`（如 "图1 2025年 4月 11-13日，全国最大阵风分布"），提取时图注必须与对应图片绑定，不允许错位；
    - 图片与灾种的映射存 PG `image_disaster` 表（见 7.2）；
 7. **个例级向量**：`case_embedding` 由 `summary` + `weather_facts` 聚合向量（取前 N 字符或平均池化，实现时定），不进 `chunk_embedding`。
+
+> **实现现状（2026-11-10）**：`TextChunk` 已包含 `title`、`case_id`、`case_code`；月度总结目前由 `split_processes()` 过滤，不进入 `ParsedCase.chunks`。如果后续需要让月度总结参与检索，由 builder 单独生成 `monthly_summary` 类型块（无 `case_id`），不要混入个例块。
 
 ### 7.3.2 混合索引（dense + sparse）与融合检索
 

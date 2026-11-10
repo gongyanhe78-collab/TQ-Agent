@@ -288,12 +288,12 @@ backend/app/storage/postgres/
 
 - **边界**：所有块以 `ParsedCase` 为边界，不跨个例合并文本；每个块挂 `case_id` + `case_code`；
 - **块标题（title）**：每个 chunk 带层级标题 `title` = `过程标题 -> 小节标题`（如 `7月28日高温灾害 -> 实况描述`），无小节时仅过程标题；title 同时承担**个例定位**作用；
-- **月度总结例外**：PDF 开头的"天气气候概况/月内天气概况"不属于任何个例，单独作为 `monthly_summary` 类型处理或**不入个例检索**；
+- **月度总结例外**：PDF 开头的"天气气候概况/月内天气概况"不属于任何个例；当前由 `split_processes()` 过滤，不进入 `ParsedCase.chunks`，后续如需检索由 builder 单独生成 `monthly_summary` 类型块（无 `case_id`）；
 - **类型（chunk_type）**：`summary / weather_facts / circulation / forecast / warning` 5 类；
 - **粒度**：目标块长 **400~600 字**，先按段落切，段落超长按句子切，过短与相邻段合并；同类型相邻块重叠 **1 句**；
 - **序号**：同类型内 `seq` 从 1 递增，PG 唯一键 `(case_id, chunk_type, seq)`；
 - **图片对应**：图片按所在小节归属到文本块（`image_metadata.chunk_id`），图注文本存 `caption` 且与图片一一对应；图片-灾种映射存 PG `image_disaster`；
-- **生成函数**：领域层 `parsing.py` 需新增按个例生成 `TextChunk` 列表的函数（当前 `ParsedCase.chunks` 为空，待实现）；
+- **生成函数**：领域层 `chunking.py::build_text_chunks()` 已实现，`parsing.py::parse_pdf_text()` 自动填充 `ParsedCase.chunks`；每块带 `title`、`case_id`、`case_code`；
 - **个例级向量**：`case_embedding` 由 `summary` + `weather_facts` 聚合生成。
 
 ### 7.4 实现（`backend/app/storage/milvus/`）

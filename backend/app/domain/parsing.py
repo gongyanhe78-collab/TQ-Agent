@@ -6,6 +6,7 @@ import re
 from datetime import date
 from typing import Optional
 
+from .chunking import build_text_chunks
 from .metrics_parser import extract_metrics
 from .models import CaseDisaster, CaseRecord, CaseRegion, ParsedCase
 from .taxonomy import STANDARD_DISASTER_TYPES, scan_regions
@@ -235,5 +236,6 @@ def parse_pdf_text(text: str, source_pdf: str = "", year: int = 2025) -> list[Pa
                 source_text=title,
             ))
         parsed.metrics = extract_metrics(body)
+        parsed.chunks = build_text_chunks(parsed)
         parsed_cases.append(parsed)
     return parsed_cases
