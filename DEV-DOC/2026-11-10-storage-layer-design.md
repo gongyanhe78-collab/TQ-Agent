@@ -335,6 +335,7 @@ backend/app/storage/minio/
 要点：
 - 图件从 PDF 按页 / 内嵌图片提取（Poppler / pdfplumber），对象键内嵌 `case_code` 便于反推；
 - 对外访问用预签名 URL（`presigned_url`），不开放公开桶。
+- 本地 Filer Web UI：`http://localhost:8888`（compose 已映射 `8888:8888`），可浏览 `/buckets/case-images`、`/buckets/case-snapshots`、`/buckets/build-artifacts`；`http://localhost:9333` 仅用于 Master/Volume 状态。
 
 ---
 

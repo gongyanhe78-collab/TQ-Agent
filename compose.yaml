@@ -61,6 +61,7 @@ services:
       TZ: ${TZ:-Asia/Shanghai}
     ports:
       - "${MINIO_PORT:-9000}:9000"   # S3 API（对外端口沿用 MINIO_PORT 语义）
+      - "8888:8888"                   # Filer Web UI（对象文件浏览器）
       - "9333:9333"                   # master（健康检查/管理）
     volumes:
       - risk-seaweedfs-data:/data
