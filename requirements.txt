@@ -10,3 +10,11 @@ SQLAlchemy==2.0.36
 alembic==1.14.0
 psycopg[binary]==3.2.3
 pymilvus==2.5.18
+fastapi==0.115.6
+uvicorn==0.32.1
+
+# 多智能体运行时：Deep Agents harness（方案 B，Supervisor 架构）
+deepagents==0.7.35
+
+# Langfuse 可观测性（自托管 trace/成本/评测，B 路线手动埋点）
+langfuse==5.2.0

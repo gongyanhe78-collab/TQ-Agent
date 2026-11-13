@@ -1,0 +1,76 @@
+"""重建版 FastAPI 应用工厂。"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Awaitable, Callable
+from contextlib import asynccontextmanager
+from typing import AsyncIterator
+
+from fastapi import FastAPI, Request, Response
+
+from app.api.routes.query import router as query_router
+from app.core.config import Settings
+from app.core.langfuse import get_langfuse, set_request_id
+from app.services.container import build_container
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    """创建运行期应用并注册依赖生命周期。
+
+    参数说明：
+        settings: 可选配置覆盖；为空时从 .env 与环境变量读取。
+    """
+    resolved = settings or Settings.from_env()
+    # 进程启动即初始化 Langfuse 客户端（未配置 key 时为 None，埋点自动禁用）。
+    get_langfuse(resolved)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        """进程启动时构造服务容器，关闭时释放进程级资源。"""
+        app.state.container = build_container(resolved)
+        yield
+
+    app = FastAPI(
+        title="山西省气象灾害个例智能问答 API",
+        version="0.1.0",
+        lifespan=lifespan,
+    )
+    app.include_router(query_router)
+
+    @app.middleware("http")
+    async def trace_middleware(
+        request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
+        """生成/透传 X-Request-Id，注入 Langfuse 请求贯穿上下文。
+
+        参数说明：
+            request: 进入的 HTTP 请求。
+            call_next: 后续处理链。
+        返回：
+            处理后的响应；响应头回写 X-Request-Id。
+        """
+        request_id = request.headers.get("x-request-id") or uuid.uuid4().hex
+        request.state.request_id = request_id
+        set_request_id(request_id)
+        response = await call_next(request)
+        response.headers["X-Request-Id"] = request_id
+        return response
+
+    @app.get("/health", tags=["system"])
+    def health() -> dict[str, object]:
+        """返回不依赖外部连接的进程存活与配置状态。"""
+        return {
+            "status": "ok",
+            "chat_configured": bool(resolved.dashscope_api_key),
+            "milvus_uri": resolved.milvus_uri,
+            "postgres_db": resolved.postgres_db,
+            "object_endpoint": resolved.object_endpoint,
+            "langfuse_enabled": resolved.langfuse_enabled,
+        }
+
+    return app
+
+
+app = create_app()

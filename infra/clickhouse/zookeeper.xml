@@ -1,0 +1,26 @@
+<?xml version="1.0"?>
+<!-- ClickHouse 外部 ZooKeeper 配置：Langfuse 迁移使用 ON CLUSTER default + ReplicatedMergeTree，由独立 ZooKeeper 容器提供协调服务。 -->
+<clickhouse>
+    <zookeeper>
+        <node>
+            <host>zookeeper</host>
+            <port>2181</port>
+        </node>
+    </zookeeper>
+
+    <remote_servers>
+        <default>
+            <shard>
+                <replica>
+                    <host>clickhouse</host>
+                    <port>9000</port>
+                </replica>
+            </shard>
+        </default>
+    </remote_servers>
+
+    <macros>
+        <shard>1</shard>
+        <replica>replica_1</replica>
+    </macros>
+</clickhouse>

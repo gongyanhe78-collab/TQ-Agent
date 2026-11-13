@@ -1,0 +1,658 @@
+{
+  "evaluation_date": "2026-11-11",
+  "branch": "codex/rebuild",
+  "dataset": {
+    "path": "backend/evals/retrieval_golden_100.json",
+    "question_count": 100,
+    "case_count": 24,
+    "source_pdf_count": 7,
+    "chunk_type_distribution": {
+      "circulation": {
+        "count": 30,
+        "candidate_recall_at_30": 1.0,
+        "baseline": {
+          "hit_at_1": 0.7333,
+          "hit_at_3": 0.9,
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 0.8361
+        },
+        "rerank": {
+          "hit_at_1": 0.8667,
+          "hit_at_3": 1.0,
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 0.9333
+        }
+      },
+      "forecast": {
+        "count": 17,
+        "candidate_recall_at_30": 1.0,
+        "baseline": {
+          "hit_at_1": 0.5294,
+          "hit_at_3": 0.9412,
+          "hit_at_5": 0.9412,
+          "recall_at_5": 0.9412,
+          "mrr_at_5": 0.7255
+        },
+        "rerank": {
+          "hit_at_1": 0.8235,
+          "hit_at_3": 1.0,
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 0.9118
+        }
+      },
+      "summary": {
+        "count": 10,
+        "candidate_recall_at_30": 1.0,
+        "baseline": {
+          "hit_at_1": 0.7,
+          "hit_at_3": 1.0,
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 0.8333
+        },
+        "rerank": {
+          "hit_at_1": 0.8,
+          "hit_at_3": 1.0,
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 0.9
+        }
+      },
+      "warning": {
+        "count": 4,
+        "candidate_recall_at_30": 1.0,
+        "baseline": {
+          "hit_at_1": 0.75,
+          "hit_at_3": 1.0,
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 0.8333
+        },
+        "rerank": {
+          "hit_at_1": 0.75,
+          "hit_at_3": 1.0,
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 0.875
+        }
+      },
+      "weather_facts": {
+        "count": 39,
+        "candidate_recall_at_30": 1.0,
+        "baseline": {
+          "hit_at_1": 0.8462,
+          "hit_at_3": 1.0,
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 0.9188
+        },
+        "rerank": {
+          "hit_at_1": 0.8974,
+          "hit_at_3": 1.0,
+          "hit_at_5": 1.0,
+          "recall_at_5": 1.0,
+          "mrr_at_5": 0.9487
+        }
+      }
+    }
+  },
+  "models": {
+    "embedding": "text-embedding-v4",
+    "rerank": "qwen3-rerank",
+    "ragas_judge": "qwen3.7-flash"
+  },
+  "v1_ambiguous_question": {
+    "summary": {
+      "sample_size": 100,
+      "candidate_recall_at_30": 0.99,
+      "baseline": {
+        "hit_at_1": 0.74,
+        "hit_at_3": 0.95,
+        "hit_at_5": 0.98,
+        "recall_at_5": 0.98,
+        "mrr_at_5": 0.8458
+      },
+      "rerank": {
+        "hit_at_1": 0.85,
+        "hit_at_3": 0.99,
+        "hit_at_5": 0.99,
+        "recall_at_5": 0.99,
+        "mrr_at_5": 0.92
+      },
+      "delta_hit_at_5": 0.01,
+      "improved": 20,
+      "regressed": 6,
+      "by_chunk_type": {
+        "circulation": {
+          "count": 30,
+          "candidate_recall_at_30": 1.0,
+          "baseline": {
+            "hit_at_1": 0.7333,
+            "hit_at_3": 0.9,
+            "hit_at_5": 1.0,
+            "recall_at_5": 1.0,
+            "mrr_at_5": 0.8361
+          },
+          "rerank": {
+            "hit_at_1": 0.8667,
+            "hit_at_3": 1.0,
+            "hit_at_5": 1.0,
+            "recall_at_5": 1.0,
+            "mrr_at_5": 0.9333
+          }
+        },
+        "forecast": {
+          "count": 17,
+          "candidate_recall_at_30": 0.9412,
+          "baseline": {
+            "hit_at_1": 0.5294,
+            "hit_at_3": 0.8824,
+            "hit_at_5": 0.8824,
+            "recall_at_5": 0.8824,
+            "mrr_at_5": 0.7059
+          },
+          "rerank": {
+            "hit_at_1": 0.7647,
+            "hit_at_3": 0.9412,
+            "hit_at_5": 0.9412,
+            "recall_at_5": 0.9412,
+            "mrr_at_5": 0.8529
+          }
+        },
+        "summary": {
+          "count": 10,
+          "candidate_recall_at_30": 1.0,
+          "baseline": {
+            "hit_at_1": 0.7,
+            "hit_at_3": 1.0,
+            "hit_at_5": 1.0,
+            "recall_at_5": 1.0,
+            "mrr_at_5": 0.8333
+          },
+          "rerank": {
+            "hit_at_1": 0.8,
+            "hit_at_3": 1.0,
+            "hit_at_5": 1.0,
+            "recall_at_5": 1.0,
+            "mrr_at_5": 0.9
+          }
+        },
+        "warning": {
+          "count": 4,
+          "candidate_recall_at_30": 1.0,
+          "baseline": {
+            "hit_at_1": 0.75,
+            "hit_at_3": 1.0,
+            "hit_at_5": 1.0,
+            "recall_at_5": 1.0,
+            "mrr_at_5": 0.8333
+          },
+          "rerank": {
+            "hit_at_1": 0.75,
+            "hit_at_3": 1.0,
+            "hit_at_5": 1.0,
+            "recall_at_5": 1.0,
+            "mrr_at_5": 0.875
+          }
+        },
+        "weather_facts": {
+          "count": 39,
+          "candidate_recall_at_30": 1.0,
+          "baseline": {
+            "hit_at_1": 0.8462,
+            "hit_at_3": 1.0,
+            "hit_at_5": 1.0,
+            "recall_at_5": 1.0,
+            "mrr_at_5": 0.9188
+          },
+          "rerank": {
+            "hit_at_1": 0.8974,
+            "hit_at_3": 1.0,
+            "hit_at_5": 1.0,
+            "recall_at_5": 1.0,
+            "mrr_at_5": 0.9487
+          }
+        }
+      },
+      "by_source_pdf": {
+        "FST2025-3.pdf": {
+          "count": 7,
+          "candidate_recall_at_30": 1.0,
+          "baseline": {
+            "hit_at_1": 0.5714,
+            "hit_at_3": 1.0,
+            "hit_at_5": 1.0,
+            "recall_at_5": 1.0,
+            "mrr_at_5": 0.7619
+          },
+          "rerank": {
+            "hit_at_1": 1.0,
+            "hit_at_3": 1.0,
+            "hit_at_5": 1.0,
+            "recall_at_5": 1.0,
+            "mrr_at_5": 1.0
+          }
+        },
+        "FST2025-4.pdf": {
+          "count": 14,
+          "candidate_recall_at_30": 0.9286,
+          "baseline": {
+            "hit_at_1": 0.7143,
+            "hit_at_3": 0.9286,
+            "hit_at_5": 0.9286,
+            "recall_at_5": 0.9286,
+            "mrr_at_5": 0.8214
+          },
+          "rerank": {
+            "hit_at_1": 0.5714,
+            "hit_at_3": 0.9286,
+            "hit_at_5": 0.9286,
+            "recall_at_5": 0.9286,
+            "mrr_at_5": 0.75
+          }
+        },
+        "FST2025-5.pdf": {
+          "count": 17,
+          "candidate_recall_at_30": 1.0,
+          "baseline": {
+            "hit_at_1": 0.8824,
+            "hit_at_3": 0.9412,
+            "hit_at_5": 0.9412,
+            "recall_at_5": 0.9412,
+            "mrr_at_5": 0.9118
+          },
+          "rerank": {
+            "hit_at_1": 1.0,
+            "hit_at_3": 1.0,
+            "hit_at_5": 1.0,
+            "recall_at_5": 1.0,
+            "mrr_at_5": 1.0
+          }
+        },
+        "FST2025-6.pdf": {
+          "count": 11,
+          "candidate_recall_at_30": 1.0,
+          "baseline": {
+            "hit_at_1": 0.4545,
+            "hit_at_3": 1.0,
+            "hit_at_5": 1.0,
+            "recall_at_5": 1.0,
+            "mrr_at_5": 0.7121
+          },
+          "rerank": {
+            "hit_at_1": 0.8182,
+            "hit_at_3": 1.0,
+            "hit_at_5": 1.0,
+            "recall_at_5": 1.0,
+            "mrr_at_5": 0.9091
+          }
+        },
+        "FST2025-7.pdf": {
+          "count": 27,
+          "candidate_recall_at_30": 1.0,
+          "baseline": {
+            "hit_at_1": 0.7037,
+            "hit_at_3": 0.8889,
+            "hit_at_5": 1.0,
+            "recall_at_5": 1.0,
+            "mrr_at_5": 0.8117
+          },
+          "rerank": {
+            "hit_at_1": 0.8519,
+            "hit_at_3": 1.0,
+            "hit_at_5": 1.0,
+            "recall_at_5": 1.0,
+            "mrr_at_5": 0.9259
+          }
+        },
+        "山西省2025年1月天气过程总结.pdf": {
+          "count": 13,
+          "candidate_recall_at_30": 1.0,
+          "baseline": {
+            "hit_at_1": 0.9231,
+            "hit_at_3": 1.0,
+            "hit_at_5": 1.0,
+            "recall_at_5": 1.0,
+            "mrr_at_5": 0.9615
+          },
+          "rerank": {
+            "hit_at_1": 0.8462,
+            "hit_at_3": 1.0,
+            "hit_at_5": 1.0,
+            "recall_at_5": 1.0,
+            "mrr_at_5": 0.9231
+          }
+        },
+        "山西省2025年2月天气过程总结.pdf": {
+          "count": 11,
+          "candidate_recall_at_30": 1.0,
+          "baseline": {
+            "hit_at_1": 0.8182,
+            "hit_at_3": 1.0,
+            "hit_at_5": 1.0,
+            "recall_at_5": 1.0,
+            "mrr_at_5": 0.9091
+          },
+          "rerank": {
+            "hit_at_1": 0.9091,
+            "hit_at_3": 1.0,
+            "hit_at_5": 1.0,
+            "recall_at_5": 1.0,
+            "mrr_at_5": 0.9545
+          }
+        }
+      }
+    },
+    "ragas": {
+      "context_precision": 0.9551,
+      "context_recall": 0.99
+    },
+    "issue": "ret-021 未保留目标块唯一时间，无法区分同过程多条全省大风蓝色预警",
+    "failure_count": 1
+  },
+  "v2_corrected": {
+    "summary": {
+      "sample_size": 100,
+      "candidate_recall_at_30": 1.0,
+      "baseline": {
+        "hit_at_1": 0.74,
+        "hit_at_3": 0.96,
+        "hit_at_5": 0.99,
+        "recall_at_5": 0.99,
+        "mrr_at_5": 0.8492
+      },
+      "rerank": {
+        "hit_at_1": 0.86,
+        "hit_at_3": 1.0,
+        "hit_at_5": 1.0,
+        "recall_at_5": 1.0,
+        "mrr_at_5": 0.93
+      },
+      "delta_hit_at_5": 0.01,
+      "improved": 21,
+      "regressed": 6,
+      "by_chunk_type": {
+        "circulation": {
+          "count": 30,
+          "candidate_recall_at_30": 1.0,
+          "baseline": {
+            "hit_at_1": 0.7333,
+            "hit_at_3": 0.9,
+            "hit_at_5": 1.0,
+            "recall_at_5": 1.0,
+            "mrr_at_5": 0.8361
+          },
+          "rerank": {
+            "hit_at_1": 0.8667,
+            "hit_at_3": 1.0,
+            "hit_at_5": 1.0,
+            "recall_at_5": 1.0,
+            "mrr_at_5": 0.9333
+          }
+        },
+        "forecast": {
+          "count": 17,
+          "candidate_recall_at_30": 1.0,
+          "baseline": {
+            "hit_at_1": 0.5294,
+            "hit_at_3": 0.9412,
+            "hit_at_5": 0.9412,
+            "recall_at_5": 0.9412,
+            "mrr_at_5": 0.7255
+          },
+          "rerank": {
+            "hit_at_1": 0.8235,
+            "hit_at_3": 1.0,
+            "hit_at_5": 1.0,
+            "recall_at_5": 1.0,
+            "mrr_at_5": 0.9118
+          }
+        },
+        "summary": {
+          "count": 10,
+          "candidate_recall_at_30": 1.0,
+          "baseline": {
+            "hit_at_1": 0.7,
+            "hit_at_3": 1.0,
+            "hit_at_5": 1.0,
+            "recall_at_5": 1.0,
+            "mrr_at_5": 0.8333
+          },
+          "rerank": {
+            "hit_at_1": 0.8,
+            "hit_at_3": 1.0,
+            "hit_at_5": 1.0,
+            "recall_at_5": 1.0,
+            "mrr_at_5": 0.9
+          }
+        },
+        "warning": {
+          "count": 4,
+          "candidate_recall_at_30": 1.0,
+          "baseline": {
+            "hit_at_1": 0.75,
+            "hit_at_3": 1.0,
+            "hit_at_5": 1.0,
+            "recall_at_5": 1.0,
+            "mrr_at_5": 0.8333
+          },
+          "rerank": {
+            "hit_at_1": 0.75,
+            "hit_at_3": 1.0,
+            "hit_at_5": 1.0,
+            "recall_at_5": 1.0,
+            "mrr_at_5": 0.875
+          }
+        },
+        "weather_facts": {
+          "count": 39,
+          "candidate_recall_at_30": 1.0,
+          "baseline": {
+            "hit_at_1": 0.8462,
+            "hit_at_3": 1.0,
+            "hit_at_5": 1.0,
+            "recall_at_5": 1.0,
+            "mrr_at_5": 0.9188
+          },
+          "rerank": {
+            "hit_at_1": 0.8974,
+            "hit_at_3": 1.0,
+            "hit_at_5": 1.0,
+            "recall_at_5": 1.0,
+            "mrr_at_5": 0.9487
+          }
+        }
+      },
+      "by_source_pdf": {
+        "FST2025-3.pdf": {
+          "count": 7,
+          "candidate_recall_at_30": 1.0,
+          "baseline": {
+            "hit_at_1": 0.5714,
+            "hit_at_3": 1.0,
+            "hit_at_5": 1.0,
+            "recall_at_5": 1.0,
+            "mrr_at_5": 0.7619
+          },
+          "rerank": {
+            "hit_at_1": 1.0,
+            "hit_at_3": 1.0,
+            "hit_at_5": 1.0,
+            "recall_at_5": 1.0,
+            "mrr_at_5": 1.0
+          }
+        },
+        "FST2025-4.pdf": {
+          "count": 14,
+          "candidate_recall_at_30": 1.0,
+          "baseline": {
+            "hit_at_1": 0.7143,
+            "hit_at_3": 1.0,
+            "hit_at_5": 1.0,
+            "recall_at_5": 1.0,
+            "mrr_at_5": 0.8452
+          },
+          "rerank": {
+            "hit_at_1": 0.6429,
+            "hit_at_3": 1.0,
+            "hit_at_5": 1.0,
+            "recall_at_5": 1.0,
+            "mrr_at_5": 0.8214
+          }
+        },
+        "FST2025-5.pdf": {
+          "count": 17,
+          "candidate_recall_at_30": 1.0,
+          "baseline": {
+            "hit_at_1": 0.8824,
+            "hit_at_3": 0.9412,
+            "hit_at_5": 0.9412,
+            "recall_at_5": 0.9412,
+            "mrr_at_5": 0.9118
+          },
+          "rerank": {
+            "hit_at_1": 1.0,
+            "hit_at_3": 1.0,
+            "hit_at_5": 1.0,
+            "recall_at_5": 1.0,
+            "mrr_at_5": 1.0
+          }
+        },
+        "FST2025-6.pdf": {
+          "count": 11,
+          "candidate_recall_at_30": 1.0,
+          "baseline": {
+            "hit_at_1": 0.4545,
+            "hit_at_3": 1.0,
+            "hit_at_5": 1.0,
+            "recall_at_5": 1.0,
+            "mrr_at_5": 0.7121
+          },
+          "rerank": {
+            "hit_at_1": 0.8182,
+            "hit_at_3": 1.0,
+            "hit_at_5": 1.0,
+            "recall_at_5": 1.0,
+            "mrr_at_5": 0.9091
+          }
+        },
+        "FST2025-7.pdf": {
+          "count": 27,
+          "candidate_recall_at_30": 1.0,
+          "baseline": {
+            "hit_at_1": 0.7037,
+            "hit_at_3": 0.8889,
+            "hit_at_5": 1.0,
+            "recall_at_5": 1.0,
+            "mrr_at_5": 0.8117
+          },
+          "rerank": {
+            "hit_at_1": 0.8519,
+            "hit_at_3": 1.0,
+            "hit_at_5": 1.0,
+            "recall_at_5": 1.0,
+            "mrr_at_5": 0.9259
+          }
+        },
+        "山西省2025年1月天气过程总结.pdf": {
+          "count": 13,
+          "candidate_recall_at_30": 1.0,
+          "baseline": {
+            "hit_at_1": 0.9231,
+            "hit_at_3": 1.0,
+            "hit_at_5": 1.0,
+            "recall_at_5": 1.0,
+            "mrr_at_5": 0.9615
+          },
+          "rerank": {
+            "hit_at_1": 0.8462,
+            "hit_at_3": 1.0,
+            "hit_at_5": 1.0,
+            "recall_at_5": 1.0,
+            "mrr_at_5": 0.9231
+          }
+        },
+        "山西省2025年2月天气过程总结.pdf": {
+          "count": 11,
+          "candidate_recall_at_30": 1.0,
+          "baseline": {
+            "hit_at_1": 0.8182,
+            "hit_at_3": 1.0,
+            "hit_at_5": 1.0,
+            "recall_at_5": 1.0,
+            "mrr_at_5": 0.9091
+          },
+          "rerank": {
+            "hit_at_1": 0.9091,
+            "hit_at_3": 1.0,
+            "hit_at_5": 1.0,
+            "recall_at_5": 1.0,
+            "mrr_at_5": 0.9545
+          }
+        }
+      }
+    },
+    "ragas": {
+      "context_precision": 0.9653,
+      "context_recall": 1.0
+    },
+    "regressions": [
+      {
+        "id": "ret-009",
+        "question_type": "summary",
+        "case_code": "2025-04-01",
+        "baseline_rank": 1,
+        "rerank_rank": 2,
+        "question": "4月11-13日极端大风和寒潮、沙尘、霜冻、弱降水过程中，造成此次极端大风的原因除了高空动量下传外，还包括哪些因素？"
+      },
+      {
+        "id": "ret-011",
+        "question_type": "circulation",
+        "case_code": "2025-04-01",
+        "baseline_rank": 1,
+        "rerank_rank": 2,
+        "question": "4月11-13日极端大风和寒潮、沙尘、霜冻、弱降水过程中，地面系统演变的第一阶段（11日08时到12日08时）贝加尔湖西南部的冷高压发生了什么变化？"
+      },
+      {
+        "id": "ret-013",
+        "question_type": "weather_facts",
+        "case_code": "2025-04-01",
+        "baseline_rank": 1,
+        "rerank_rank": 2,
+        "question": "4月11-13日极端大风和寒潮、沙尘、霜冻、弱降水过程造成的低温导致的农作物次生灾害是什么？"
+      },
+      {
+        "id": "ret-067",
+        "question_type": "weather_facts",
+        "case_code": "2025-07-05",
+        "baseline_rank": 1,
+        "rerank_rank": 2,
+        "question": "在7月12-18日持续性高温天气过程中，18日08时-19日08时最高气温的最大值出现在哪里？"
+      },
+      {
+        "id": "ret-083",
+        "question_type": "forecast",
+        "case_code": "2025-01-03",
+        "baseline_rank": 1,
+        "rerank_rank": 2,
+        "question": "在1月23-26日雨雪寒潮大风天气过程中，EC对哪个量级的降雪预报优于CMA_GFS？"
+      },
+      {
+        "id": "ret-084",
+        "question_type": "weather_facts",
+        "case_code": "2025-01-03",
+        "baseline_rank": 1,
+        "rerank_rank": 2,
+        "question": "2025年1月25日13时芮城出现的小时最大雪强是多少？"
+      }
+    ]
+  },
+  "known_limitations": [
+    "问题由真实 chunk 经 qwen3.7-flash 生成，可能存在与原文的词汇重叠，指标偏乐观",
+    "黄金集为单目标 chunk，Recall@5 与 Hit@5 等价",
+    "RAGAS 仅使用 context_precision 与 context_recall，重点验证上下文检索而非最终答案生成"
+  ]
+}

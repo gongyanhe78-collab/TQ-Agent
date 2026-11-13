@@ -102,7 +102,7 @@ AREA_ALIASES: dict[str, tuple[str, ...]] = {
 }
 
 # 全省/山西省 别名 → 11 市全量。
-PROVINCE_ALIASES: tuple[str, ...] = ("全省", "山西省", "山西全省")
+PROVINCE_ALIASES: tuple[str, ...] = ("全省", "山西省", "山西全省", "山西")
 
 
 def expand_area(name: str) -> tuple[str, ...]:
@@ -233,3 +233,34 @@ IMAGE_TYPES: tuple[str, ...] = (
     "radar", "satellite", "precipitation", "wind",
     "sounding", "synoptic", "temperature", "warning",
 )
+
+def region_names_for_match(name: str) -> tuple[str, ...]:
+    """展开区域查询词，使城市查询也能命中大区域标签。
+
+    参数说明：
+        name: 用户问题中的城市、区域别名或全省表述。
+    返回：
+        可直接用于 PostgreSQL 区域名称匹配的去重名称；未知名称返回自身。
+    """
+    if name in PROVINCE_ALIASES or name == "山西":
+        # 全省查询需同时命中：全省别名 + 11 市 + 全部大区域标签（晋北/晋南等），
+        # 否则只按区域标注的个例（如 7 月 7-9 日暴雨仅标"晋北/晋南"）会被漏掉。
+        return tuple(dict.fromkeys((*PROVINCE_ALIASES, "山西", *SHANXI_CITIES, *AREA_ALIASES)))
+
+    if name in SHANXI_CITIES:
+        member_groups = [members for members in AREA_ALIASES.values() if name in members]
+        aliases = [
+            alias
+            for alias, members in AREA_ALIASES.items()
+            if members in member_groups
+        ]
+        return tuple(dict.fromkeys((name, *aliases)))
+
+    members = AREA_ALIASES.get(name)
+    if members is not None:
+        aliases = [
+            alias for alias, value in AREA_ALIASES.items() if value == members
+        ]
+        return tuple(dict.fromkeys((*aliases, *members)))
+
+    return (name,)

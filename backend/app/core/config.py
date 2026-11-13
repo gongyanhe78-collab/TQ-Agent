@@ -54,11 +54,24 @@ class Settings:
         milvus_timeout_seconds: Milvus 客户端超时秒数。
         object_endpoint/object_access_key/object_secret_key/object_secure:
             S3 兼容对象存储连接参数（本地 SeaweedFS，生产 MinIO/云 OSS）。
+        object_public_endpoint/object_public_secure: 浏览器访问预签名 URL 使用的公开端点。
+        object_presign_expiry_seconds: 图件预签名 URL 有效期。
         object_bucket_images/object_bucket_snapshots/object_bucket_artifacts:
             三类对象存储 bucket 名称。
         dashscope_api_key/dashscope_base_url: DashScope OpenAI 兼容接口配置。
         dashscope_chat_model/dashscope_embedding_model: 对话与向量模型名称。
+        dashscope_rerank_model/dashscope_rerank_endpoint: 重排序模型与独立原子端点。
+        rerank_enabled/rerank_candidate_top_k/rerank_timeout_seconds:
+            是否启用重排序、送入重排序的候选数和请求超时。
+        model_connect_timeout_seconds/model_read_timeout_seconds: 外部模型超时。
         embedding_batch_size: 单次向量请求的文本条数。
+        agent_max_seconds/agent_max_steps/agent_max_model_calls/
+            agent_step_timeout_seconds: Supervisor 主 Agent 的请求预算
+            （截止秒数 / 循环轮数 / 模型调用上限 / 单步超时）。
+        langfuse_public_key/langfuse_secret_key/langfuse_host/langfuse_enabled:
+            Langfuse 可观测性配置；同时有 public/secret key 时启用埋点。
+        langfuse_a_route_enabled: Langfuse 开启时是否启用 A 路线
+            （LangChain callback 自动展开 Deep Agents 图内部 span）。
     """
 
     project_root: Path
@@ -81,6 +94,9 @@ class Settings:
     object_access_key: str
     object_secret_key: str
     object_secure: bool
+    object_public_endpoint: str
+    object_public_secure: bool
+    object_presign_expiry_seconds: int
     object_bucket_images: str
     object_bucket_snapshots: str
     object_bucket_artifacts: str
@@ -88,7 +104,23 @@ class Settings:
     dashscope_base_url: str
     dashscope_chat_model: str
     dashscope_embedding_model: str
+    dashscope_rerank_model: str
+    dashscope_rerank_endpoint: str
+    rerank_enabled: bool
+    rerank_candidate_top_k: int
+    rerank_timeout_seconds: float
+    model_connect_timeout_seconds: float
+    model_read_timeout_seconds: float
     embedding_batch_size: int
+    agent_max_seconds: float
+    agent_max_steps: int
+    agent_max_model_calls: int
+    agent_step_timeout_seconds: float
+    langfuse_public_key: str
+    langfuse_secret_key: str
+    langfuse_host: str
+    langfuse_enabled: bool
+    langfuse_a_route_enabled: bool
 
     @classmethod
     def from_env(cls, dotenv_path: Path | None = PROJECT_ROOT / ".env") -> "Settings":
@@ -131,6 +163,12 @@ class Settings:
             object_access_key=_env_value("MINIO_ACCESS_KEY", "risk_minio"),
             object_secret_key=_env_value("MINIO_SECRET_KEY", "risk_minio_secret"),
             object_secure=_env_bool("MINIO_SECURE", False),
+            object_public_endpoint=_env_value("MINIO_PUBLIC_ENDPOINT", "").strip()
+            or _env_value("MINIO_ENDPOINT", "localhost:9000"),
+            object_public_secure=_env_bool("MINIO_PUBLIC_SECURE", False),
+            object_presign_expiry_seconds=_env_int(
+                "MINIO_PRESIGN_EXPIRY_SECONDS", 3600
+            ),
             object_bucket_images=_env_value("MINIO_BUCKET_IMAGES", "case-images"),
             object_bucket_snapshots=_env_value(
                 "MINIO_BUCKET_SNAPSHOTS", "case-snapshots"
@@ -149,7 +187,36 @@ class Settings:
             dashscope_embedding_model=_env_value(
                 "DASHSCOPE_EMBEDDING_MODEL", "text-embedding-v4"
             ),
+            dashscope_rerank_model=_env_value(
+                "DASHSCOPE_RERANK_MODEL", "qwen3-rerank"
+            ),
+            dashscope_rerank_endpoint=_env_value(
+                "DASHSCOPE_RERANK_ENDPOINT",
+                "https://dashscope.aliyuncs.com/api/v1/services/rerank/"
+                "text-rerank/text-rerank",
+            ),
+            rerank_enabled=_env_bool("RERANK_ENABLED", True),
+            rerank_candidate_top_k=_env_int("RERANK_CANDIDATE_TOP_K", 30),
+            rerank_timeout_seconds=_env_float("RERANK_TIMEOUT_SECONDS", 60.0),
+            model_connect_timeout_seconds=_env_float(
+                "MODEL_CONNECT_TIMEOUT_SECONDS", 10.0
+            ),
+            model_read_timeout_seconds=_env_float(
+                "MODEL_READ_TIMEOUT_SECONDS", 90.0
+            ),
             embedding_batch_size=_env_int("DASHSCOPE_EMBEDDING_BATCH_SIZE", 4),
+            agent_max_seconds=_env_float("AGENT_MAX_SECONDS", 60),
+            agent_max_steps=_env_int("AGENT_MAX_STEPS", 4),
+            agent_max_model_calls=_env_int("AGENT_MAX_MODEL_CALLS", 5),
+            agent_step_timeout_seconds=_env_float("AGENT_STEP_TIMEOUT_SECONDS", 20),
+            langfuse_public_key=_env_value("LANGFUSE_PUBLIC_KEY", ""),
+            langfuse_secret_key=_env_value("LANGFUSE_SECRET_KEY", ""),
+            langfuse_host=_env_value("LANGFUSE_HOST", "http://localhost:3001"),
+            langfuse_enabled=bool(
+                _env_value("LANGFUSE_PUBLIC_KEY", "")
+                and _env_value("LANGFUSE_SECRET_KEY", "")
+            ),
+            langfuse_a_route_enabled=_env_bool("LANGFUSE_A_ROUTE_ENABLED", True),
         )
 
     @property

@@ -1,0 +1,590 @@
+"""Supervisor Deep Agents 生产路径单元测试：短路、图委派与降级回退。"""
+
+from __future__ import annotations
+
+import json
+import unittest
+from datetime import date
+from unittest.mock import MagicMock
+
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+
+from app.agents.protocol import ResultMessage, SubAgentStatus
+from app.agents.supervisor import AgentBudget, BudgetTracker, SupervisorAgent
+from app.agents.supervisor.agent import (
+    _compose_deep_task,
+    _extract_deep_evidence,
+    _needs_deep_agent,
+)
+from app.core.config import Settings
+from app.services.query.models import CaseEvidence, MetricEvidence, RetrievalResult
+
+
+def _settings() -> Settings:
+    """构造测试配置。"""
+    return Settings.from_env()
+
+
+def _budget() -> AgentBudget:
+    """构造宽松预算，避免测试中途触发预算终止。"""
+    return AgentBudget(max_seconds=60, max_steps=8, max_model_calls=20)
+
+
+def _case_dict(case_id: str = "c1", title: str = "7月暴雨过程") -> dict:
+    """构造 PG 返回的个例字典。"""
+    return {
+        "case_id": case_id,
+        "case_code": "2025-07-01",
+        "title": title,
+        "start_date": "2025-07-02",
+        "end_date": "2025-07-03",
+        "disasters": ["暴雨"],
+        "regions": ["山西"],
+        "metrics": [],
+    }
+
+
+class _FakeQa:
+    """模拟 QuestionAnswerAgent：支持 synthesize 与 synthesize_with_answer。"""
+
+    def __init__(self) -> None:
+        self.last_result = None
+
+    def _response(self, result: RetrievalResult, answer: str, llm_used: bool, llm_status: str) -> dict:
+        return {
+            "question": result.question,
+            "answer": answer,
+            "route": result.route,
+            "llm_used": llm_used,
+            "llm_status": llm_status,
+            "filters": result.filters,
+            "reference_cases": [],
+            "cases": [c.to_dict() for c in result.cases],
+            "chunks": [c.to_dict() for c in result.chunks],
+            "images": [],
+            "citations": [],
+            "warnings": list(result.warnings),
+            "counts": result.counts.to_dict() if result.counts else None,
+            "delegation_replies": list(result.delegation_replies),
+        }
+
+    def synthesize(self, result: RetrievalResult) -> dict:
+        self.last_result = result
+        return self._response(result, "确定性合成答案", False, "ok")
+
+    def synthesize_with_answer(self, result: RetrievalResult, answer: str) -> dict:
+        self.last_result = result
+        return self._response(result, answer, True, "ok")
+
+    def answer(self, question: str, filters=None, top_k: int = 10) -> dict:
+        return self._response(
+            RetrievalResult(question=question, route="degraded", filters={}),
+            "降级回答",
+            False,
+            "ok",
+        )
+
+
+def _build_supervisor(deep_agent=None, pg_result=None, milvus_result=None):
+    """构造 Supervisor 及 mock 依赖。"""
+    settings = _settings()
+    retrieval = MagicMock()
+    retrieval.retrieve.return_value = RetrievalResult(
+        question="q", route="hybrid", filters={}, warnings=[]
+    )
+    qa = _FakeQa()
+    pg_agent = MagicMock()
+    if pg_result is not None:
+        pg_agent.run.return_value = pg_result
+    milvus_agent = MagicMock()
+    if milvus_result is not None:
+        milvus_agent.run.return_value = milvus_result
+    object_agent = MagicMock()
+    object_agent.run.return_value = ResultMessage(
+        task_id="t", agent_id="object_agent",
+        status=SubAgentStatus.COMPLETED,
+        evidence={"images": []},
+        stats={"model_calls": 0, "tool_calls": 1, "elapsed_ms": 5},
+    )
+    supervisor = SupervisorAgent(
+        settings, retrieval, qa, pg_agent, milvus_agent, object_agent,
+        budget=_budget(),
+        deep_agent=deep_agent,
+    )
+    return supervisor, qa
+
+
+class TestDeepHelpers(unittest.TestCase):
+    """模块级辅助函数。"""
+
+    def test_needs_deep_agent(self) -> None:
+        """纯结构化计数不需要深度编排，含实况/地点问句/多目标才需要。"""
+        self.assertFalse(_needs_deep_agent({"location_question": False}, "2025年7月山西发生多少次灾害"))
+        self.assertTrue(_needs_deep_agent({"location_question": False}, "2025年7月灾害分别是怎么个实况"))
+        self.assertTrue(_needs_deep_agent({"location_question": True}, "2025年7月哪个市温度最高"))
+        self.assertTrue(_needs_deep_agent(
+            {"location_question": False, "multi_target": True},
+            "2025年1月有几次灾害，跟7月的灾害次数有什么不同",
+        ))
+        # 即便问题文本未含深度触发词，multi_target 槽位也应强制深度编排。
+        self.assertTrue(_needs_deep_agent(
+            {"location_question": False, "multi_target": True},
+            "2025年1月和7月的灾害次数",
+        ))
+
+    def test_extract_deep_evidence(self) -> None:
+        """应从图输出消息中提取计划、委派与结构化证据。"""
+        messages = [
+            HumanMessage(content="任务"),
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "write_todos", "args": {"todos": [{"content": "统计"}]}, "id": "1"}],
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "task", "args": {"subagent_type": "milvus_agent", "description": "查原文"}, "id": "2"}],
+            ),
+            ToolMessage(
+                content=json.dumps({"chunks": [{
+                    "chunk_id": "chunk1", "case_id": "c1", "case_code": "2025-07-01",
+                    "chunk_type": "summary", "title": "标题", "text": "原文", "score": 0.9, "seq": 0,
+                }]}, ensure_ascii=False),
+                tool_call_id="2",
+            ),
+            AIMessage(content="共发生 6 次灾害。"),
+        ]
+        plan_steps, delegation_runs, evidence = _extract_deep_evidence({"messages": messages})
+
+        self.assertEqual(len(plan_steps), 1)
+        self.assertEqual(plan_steps[0]["tool"], "write_todos")
+        self.assertEqual(delegation_runs[0]["agent"], "milvus_agent")
+        self.assertEqual(len(evidence["chunks"]), 1)
+        self.assertEqual(evidence["chunks"][0]["chunk_id"], "chunk1")
+
+    def test_extract_deep_evidence_task_reply_markdown(self) -> None:
+        """TaskMessage 的 markdown 回复应并入 chunks（delegate_reply）并进 delegation_replies。"""
+        from app.agents.supervisor.agent import _clip_delegate_reply, _delegate_reply_title
+
+        messages = [
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "task", "args": {
+                    "subagent_type": "pg_agent",
+                    "description": "请统计2025年7月山西省发生的灾害次数",
+                }, "id": "t1"}],
+            ),
+            ToolMessage(
+                content="根据 PostgreSQL 统计结果，2025年7月共发生 **6** 次灾害。",
+                tool_call_id="t1",
+            ),
+            AIMessage(content="1月共发生 3 次灾害，7月共发生 6 次灾害。"),
+        ]
+        plan_steps, delegation_runs, evidence = _extract_deep_evidence({"messages": messages})
+
+        # 委派记录保留原元信息。
+        self.assertEqual(delegation_runs[0]["agent"], "pg_agent")
+        self.assertIn("2025年7月", delegation_runs[0]["task"])
+        # 回复进入 delegation_replies。
+        self.assertEqual(len(evidence["delegation_replies"]), 1)
+        self.assertEqual(evidence["delegation_replies"][0]["agent"], "pg_agent")
+        self.assertIn("共发生 **6** 次灾害", evidence["delegation_replies"][0]["reply"])
+        # 文本回复转为 delegate_reply 证据块。
+        self.assertEqual(len(evidence["chunks"]), 1)
+        chunk = evidence["chunks"][0]
+        self.assertEqual(chunk["chunk_type"], "delegate_reply")
+        self.assertEqual(chunk["chunk_id"], "delegate:pg_agent:1")
+        self.assertEqual(chunk["score"], 1.0)
+        self.assertIn("2025年7月", chunk["text"])
+        # 标题带目标月份。
+        self.assertEqual(
+            _delegate_reply_title("pg_agent", "请统计2025年7月山西省发生的灾害次数"),
+            "子Agent回复：pg_agent（2025年7月）",
+        )
+        # 裁剪函数：超长保留头尾（中间截断），避免丢失尾部关键数值。
+        long_text = "段落一。\n\n" + "很长" * 2000 + "\n\n尾部数值 46.8℃。"
+        clipped = _clip_delegate_reply(long_text, max_chars=100)
+        self.assertTrue(clipped.startswith("段落一。"))
+        self.assertIn("已截断", clipped)
+        self.assertIn("46.8℃", clipped)
+        self.assertLessEqual(len(clipped), 130)
+
+    def test_extract_deep_evidence_task_reply_echo_skipped(self) -> None:
+        """回复文本 == 委派任务文本时视为未回复，不进证据与委派回复。"""
+        messages = [
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "task", "args": {
+                    "subagent_type": "pg_agent",
+                    "description": "请统计2025年7月灾害次数",
+                }, "id": "t1"}],
+            ),
+            ToolMessage(
+                content="请统计2025年7月灾害次数",
+                tool_call_id="t1",
+            ),
+            AIMessage(content="完成"),
+        ]
+        _plan, delegation_runs, evidence = _extract_deep_evidence({"messages": messages})
+
+        self.assertEqual(len(delegation_runs), 1)
+        self.assertEqual(evidence["delegation_replies"], [])
+        self.assertEqual(evidence["chunks"], [])
+
+    def test_extract_deep_evidence_task_json_reply_not_duplicated(self) -> None:
+        """task 返回 JSON 结构化证据时走既有路径，不额外生成 delegate_reply 块。"""
+        messages = [
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "task", "args": {
+                    "subagent_type": "pg_agent",
+                    "description": "统计7月",
+                }, "id": "t1"}],
+            ),
+            ToolMessage(
+                content=json.dumps({
+                    "total": 6,
+                    "case_ids": ["c1"],
+                    "groups": [{"key": "暴雨", "count": 3, "dimension": "disaster"}],
+                }, ensure_ascii=False),
+                tool_call_id="t1",
+            ),
+            AIMessage(content="共发生 6 次灾害。"),
+        ]
+        _plan, _runs, evidence = _extract_deep_evidence({"messages": messages})
+
+        # 委派回复仍记录（展示用），但只生成一条 JSON 结构化证据，不重复 chunks。
+        self.assertEqual(len(evidence["delegation_replies"]), 1)
+        self.assertEqual(evidence["counts"]["total"], 6)
+        self.assertEqual(evidence["chunks"], [])
+
+
+    def test_compose_deep_task_includes_whitelist(self) -> None:
+        """任务文本应包含确定性预检摘要与个例白名单。"""
+        from app.agents.supervisor.state import AgentState
+        from app.services.query.models import CountEvidence, CountGroup
+        state = AgentState(
+            question="q", slots={"count_question": True},
+            counts=CountEvidence(
+                total=6,
+                case_ids=["c1", "c2"],
+                groups=[CountGroup(key="暴雨", count=3, dimension="disaster")],
+            ),
+        )
+        text = _compose_deep_task("2025年7月山西多少次灾害", state)
+
+        self.assertIn("共命中 6 个灾害个例", text)
+        self.assertIn("c1,c2", text)
+        self.assertIn("暴雨 3次", text)
+
+    def test_compose_deep_task_includes_comparison_hint(self) -> None:
+        """多目标问题的任务文本应包含第二目标时间窗提示。"""
+        from app.agents.supervisor.state import AgentState
+        state = AgentState(
+            question="q",
+            slots={
+                "multi_target": True,
+                "comparison_start_date": "2025-07-01",
+                "comparison_end_date": "2025-07-31",
+                "comparison_start_month_day": 701,
+                "comparison_end_month_day": 731,
+            },
+        )
+        text = _compose_deep_task("2025年1月有几次灾害，跟7月的灾害次数有什么不同", state)
+
+        self.assertIn("多目标比较问题", text)
+        self.assertIn("2025-07-01 ~ 2025-07-31", text)
+        self.assertIn("write_todos", text)
+
+    def test_compose_deep_task_no_hint_for_plain_count(self) -> None:
+        """普通计数问题的任务文本不应包含多目标提示。"""
+        from app.agents.supervisor.state import AgentState
+        state = AgentState(question="q", slots={"multi_target": False})
+        text = _compose_deep_task("2025年7月山西发生了多少次灾害", state)
+
+        self.assertNotIn("多目标比较问题", text)
+
+
+class TestConverters(unittest.TestCase):
+    """case_from_dict 应兼容两种灾种形态（字符串列表与字典列表）。"""
+
+    def test_case_from_dict_handles_dict_disasters(self) -> None:
+        """_attach_children 形态的灾种字典列表应提取 name，避免判定失效。"""
+        from app.agents.supervisor.converters import case_from_dict
+        case = case_from_dict({
+            "case_id": "c1",
+            "case_code": "2025-07-01",
+            "title": "7月暴雨过程",
+            "start_date": "2025-07-02",
+            "end_date": "2025-07-03",
+            "disasters": [
+                {"name": "暴雨", "is_primary": True},
+                {"name": "大风", "is_primary": False},
+            ],
+            "regions": ["山西"],
+            "metrics": [],
+        })
+
+        self.assertIn("暴雨", case.disasters)
+        self.assertIn("大风", case.disasters)
+        self.assertNotIn("{'name': '暴雨'", case.disasters)
+
+    def test_case_from_dict_handles_string_disasters(self) -> None:
+        """to_dict() 形态的字符串灾种列表应保持兼容。"""
+        from app.agents.supervisor.converters import case_from_dict
+        case = case_from_dict({
+            "case_id": "c1",
+            "case_code": "2025-07-01",
+            "title": "7月暴雨过程",
+            "start_date": "2025-07-02",
+            "end_date": "2025-07-03",
+            "disasters": ["暴雨", "大风"],
+            "regions": ["山西"],
+            "metrics": [],
+        })
+
+        self.assertEqual(case.disasters, ("暴雨", "大风"))
+
+
+class TestDeepRunPath(unittest.TestCase):
+    """_run_deep_agent 的短路、图委派与降级回退。"""
+
+    def _pg_result(self) -> ResultMessage:
+        """构造 PG 预检结果（cases + counts）。"""
+        return ResultMessage(
+            task_id="pg1", agent_id="pg_agent",
+            status=SubAgentStatus.COMPLETED,
+            evidence={
+                "cases": [_case_dict()],
+                "counts": {
+                    "total": 6,
+                    "case_ids": ["c1"],
+                    "groups": [{"key": "暴雨", "count": 3, "dimension": "disaster"}],
+                },
+            },
+            stats={"model_calls": 1, "tool_calls": 1, "elapsed_ms": 10},
+        )
+
+    def _count_slots(self) -> dict:
+        """构造纯计数槽位。"""
+        return {
+            "count_question": True,
+            "group_by": ["disaster"],
+            "disasters": [],
+            "regions": ["山西"],
+            "year": 2025,
+            "start_date": None,
+            "end_date": None,
+            "start_month_day": 701,
+            "end_month_day": 731,
+            "metric_codes": [],
+            "location_question": False,
+            "location_level": "",
+            "route": "structured_cases",
+        }
+
+    def test_shortcircuit_pure_count_no_graph_invoke(self) -> None:
+        """纯计数问题：确定性预检后直接合成，不调用 Deep Agent 图。"""
+        deep_agent = MagicMock()
+        supervisor, _qa = _build_supervisor(deep_agent=deep_agent, pg_result=self._pg_result())
+        tracker = BudgetTracker(_budget())
+
+        response = supervisor._run_deep_agent(
+            "2025年7月山西发生了多少次灾害",
+            None, 10, self._count_slots(), None, tracker,
+        )
+
+        self.assertEqual(response["termination_reason"], "completed")
+        self.assertEqual(response["counts"]["total"], 6)
+        deep_agent.invoke.assert_not_called()
+
+    def test_comparison_question_does_not_shortcircuit(self) -> None:
+        """多目标比较问题：即使确定性预检充分也不短路，应调用图拆任务。"""
+        deep_agent = MagicMock()
+        deep_agent.invoke.return_value = {"messages": [
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "write_todos", "args": {"todos": [
+                    {"content": "统计1月"},
+                    {"content": "统计7月"},
+                    {"content": "对比"},
+                ]}, "id": "p"}],
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "task", "args": {"subagent_type": "pg_agent", "description": "统计1月"}, "id": "t"}],
+            ),
+            ToolMessage(
+                content=json.dumps({"counts": {
+                    "total": 6,
+                    "case_ids": ["c1"],
+                    "groups": [{"key": "暴雨", "count": 3, "dimension": "disaster"}],
+                }}, ensure_ascii=False),
+                tool_call_id="t",
+            ),
+            AIMessage(content="1月共 3 次，7月共 6 次，7月更多。"),
+        ]}
+        supervisor, _qa = _build_supervisor(deep_agent=deep_agent, pg_result=self._pg_result())
+        tracker = BudgetTracker(_budget())
+        comparison_slots = dict(self._count_slots())
+        comparison_slots.update({
+            "multi_target": True,
+            "comparison_start_date": "2025-07-01",
+            "comparison_end_date": "2025-07-31",
+            "comparison_start_month_day": 701,
+            "comparison_end_month_day": 731,
+        })
+
+        response = supervisor._run_deep_agent(
+            "2025年1月有几次灾害，跟7月的灾害次数有什么不同",
+            None, 10, comparison_slots, None, tracker,
+        )
+
+        # 未走确定性短路：图被调用，且写入了 write_todos 计划。
+        deep_agent.invoke.assert_called_once()
+        self.assertEqual(response["termination_reason"], "completed")
+        plan_records = [r for r in response["agent_runs"] if r.get("type") == "plan"]
+        self.assertTrue(plan_records)
+        self.assertEqual(plan_records[0]["tool"], "write_todos")
+
+    def test_invokes_graph_for_detail_question(self) -> None:
+        """含“实况”的多步问题：预检后调用图，合并委派证据并产出回答。"""
+        deep_agent = MagicMock()
+        deep_agent.invoke.return_value = {"messages": [
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "task", "args": {"subagent_type": "milvus_agent", "description": "查原文"}, "id": "t"}],
+            ),
+            ToolMessage(
+                content=json.dumps({"chunks": [{
+                    "chunk_id": "chunk1", "case_id": "c1", "case_code": "2025-07-01",
+                    "chunk_type": "summary", "title": "标题", "text": "原文 34.5m/s", "score": 0.9, "seq": 0,
+                }]}, ensure_ascii=False),
+                tool_call_id="t",
+            ),
+            AIMessage(content="共发生 6 次灾害，暴雨 3 次。"),
+        ]}
+        supervisor, _qa = _build_supervisor(deep_agent=deep_agent, pg_result=self._pg_result())
+        tracker = BudgetTracker(_budget())
+
+        response = supervisor._run_deep_agent(
+            "2025年7月山西发生了多少次灾害，分别是怎么个实况",
+            None, 10, self._count_slots(), None, tracker,
+        )
+
+        deep_agent.invoke.assert_called_once()
+        self.assertEqual(response["termination_reason"], "completed")
+        self.assertEqual(response["counts"]["total"], 6)
+        self.assertEqual(len(response["chunks"]), 1)
+        delegate_records = [r for r in response["agent_runs"] if r.get("type") == "delegate"]
+        self.assertEqual(delegate_records[0]["agent"], "milvus_agent")
+
+    def test_delegation_replies_flow_into_result(self) -> None:
+        """委派回复应进入 result（delegation_replies）并转成 delegate_reply 证据块。"""
+        deep_agent = MagicMock()
+        deep_agent.invoke.return_value = {"messages": [
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "task", "args": {
+                    "subagent_type": "pg_agent",
+                    "description": "请统计2025年1月山西省发生的灾害次数",
+                }, "id": "t1"}],
+            ),
+            ToolMessage(
+                content="根据 PostgreSQL 统计结果，2025年1月共发生 **3** 次灾害。",
+                tool_call_id="t1",
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "task", "args": {
+                    "subagent_type": "pg_agent",
+                    "description": "请统计2025年7月山西省发生的灾害次数",
+                }, "id": "t2"}],
+            ),
+            ToolMessage(
+                content="根据 PostgreSQL 统计结果，2025年7月共发生 **6** 次灾害。",
+                tool_call_id="t2",
+            ),
+            AIMessage(content="2025年1月共发生 3 次灾害，7月共发生 6 次灾害，7月更多。"),
+        ]}
+        supervisor, qa = _build_supervisor(deep_agent=deep_agent, pg_result=self._pg_result())
+        tracker = BudgetTracker(_budget())
+        comparison_slots = dict(self._count_slots())
+        comparison_slots.update({
+            "multi_target": True,
+            "comparison_start_date": "2025-07-01",
+            "comparison_end_date": "2025-07-31",
+            "comparison_start_month_day": 701,
+            "comparison_end_month_day": 731,
+        })
+
+        response = supervisor._run_deep_agent(
+            "2025年1月有几次灾害，跟7月的灾害次数有什么不同",
+            None, 10, comparison_slots, None, tracker,
+        )
+
+        # 委派回复透传到响应与 qa 拿到的检索结果。
+        self.assertEqual(len(response["delegation_replies"]), 2)
+        self.assertEqual(len(qa.last_result.delegation_replies), 2)
+        self.assertEqual(qa.last_result.delegation_replies[1]["agent"], "pg_agent")
+        self.assertIn("2025年7月", qa.last_result.delegation_replies[1]["reply"])
+        # 文本回复成为 delegate_reply 证据块。
+        delegate_chunks = [
+            c for c in response["chunks"] if c.get("chunk_type") == "delegate_reply"
+        ]
+        self.assertEqual(len(delegate_chunks), 2)
+        # 校验通过：多窗口总量都在证据集合中，deep 回答被采纳。
+        self.assertTrue(response["llm_used"])
+        self.assertIn("7月共发生 6 次灾害", response["answer"])
+
+
+    def test_task_echo_is_rejected_and_falls_back_to_synthesize(self) -> None:
+        """模型把委派任务文本原样返回时应视为未回答，走证据约束合成。"""
+        from app.agents.supervisor.state import AgentState
+        from app.services.query.models import CountEvidence, CountGroup
+
+        deep_agent = MagicMock()
+        supervisor, qa = _build_supervisor(deep_agent=deep_agent, pg_result=self._pg_result())
+        tracker = BudgetTracker(_budget())
+        # 模型“回声”：把实际收到的委派任务原样返回，确保与内部 task_text 完全一致。
+        def _echo(inputs: dict) -> dict:
+            return {"messages": [AIMessage(content=str(inputs["messages"][0].content))]}
+        deep_agent.invoke.side_effect = _echo
+
+        response = supervisor._run_deep_agent(
+            "2025年7月山西发生了多少次灾害，分别是怎么个实况",
+            None, 10, self._count_slots(), None, tracker,
+        )
+
+        # 回声被拒绝 → 走 qa.synthesize 证据约束合成，不用回声任务文本。
+        self.assertFalse(response["llm_used"])
+        self.assertEqual(response["answer"], "确定性合成答案")
+        self.assertIsNotNone(qa.last_result)
+
+    def test_fallback_to_loop_on_graph_error(self) -> None:
+        """图调用异常（如网络不可用）时回退确定性 Agent 循环，服务不挂。"""
+        deep_agent = MagicMock()
+        deep_agent.invoke.side_effect = RuntimeError("network down")
+        supervisor, _qa = _build_supervisor(
+            deep_agent=deep_agent,
+            pg_result=self._pg_result(),
+            milvus_result=ResultMessage(
+                task_id="m1", agent_id="milvus_agent",
+                status=SubAgentStatus.COMPLETED,
+                evidence={"chunks": []},
+                stats={"model_calls": 1, "tool_calls": 1, "elapsed_ms": 8},
+            ),
+        )
+        tracker = BudgetTracker(_budget())
+
+        response = supervisor._run_deep_agent(
+            "2025年7月山西发生了多少次灾害，分别是怎么个实况",
+            None, 10, self._count_slots(), None, tracker,
+        )
+
+        # 确定性循环路径：PG 预检 + 循环内 PG 重跑均已完成。
+        self.assertEqual(response["termination_reason"], "completed")
+        self.assertTrue(any(r.get("agent_id") == "pg_agent" for r in response["agent_runs"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

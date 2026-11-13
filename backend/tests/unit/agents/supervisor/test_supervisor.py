@@ -1,0 +1,252 @@
+"""Supervisor 主 Agent 集成单元测试：快速路径、串行升级与降级。"""
+
+from __future__ import annotations
+
+import unittest
+from datetime import date
+from unittest.mock import MagicMock
+
+from app.agents.supervisor import AgentBudget, SupervisorAgent
+from app.agents.protocol import ResultMessage, SubAgentStatus
+from app.core.config import Settings
+from app.services.query.models import CaseEvidence, MetricEvidence, RetrievalResult
+
+
+def _settings() -> Settings:
+    """构造测试配置。"""
+    return Settings.from_env()
+
+
+def _metric(location: str = "") -> MetricEvidence:
+    """构造最高气温指标。"""
+    return MetricEvidence(
+        code="temp_max", name="最高气温", unit="℃",
+        value=42.2, location=location, occurred_on=date(2025, 7, 31),
+    )
+
+
+def _case(location: str = "") -> CaseEvidence:
+    """构造高温个例。"""
+    return CaseEvidence(
+        case_id="c-2025-07-06",
+        case_code="2025-07-06",
+        title="7月28-31日高温天气过程",
+        start_date=date(2025, 7, 28),
+        end_date=date(2025, 7, 31),
+        disasters=("高温",),
+        regions=("山西",),
+        metrics=(_metric(location),),
+    )
+
+
+def _fake_result(cases, chunks=None) -> RetrievalResult:
+    """构造检索结果。"""
+    return RetrievalResult(
+        question="q",
+        route="structured_cases",
+        filters={},
+        cases=cases,
+        chunks=chunks or [],
+        warnings=[],
+    )
+
+
+class _FakeQa:
+    """模拟 QuestionAnswerAgent：记录 synthesize 输入。"""
+
+    def __init__(self) -> None:
+        self.last_result = None
+
+    def synthesize(self, result: RetrievalResult) -> dict:
+        self.last_result = result
+        return {
+            "question": result.question,
+            "answer": "合成答案",
+            "route": result.route,
+            "llm_used": True,
+            "llm_status": "ok",
+            "filters": result.filters,
+            "reference_cases": [],
+            "cases": [c.to_dict() for c in result.cases],
+            "chunks": [c.to_dict() for c in result.chunks],
+            "images": [],
+            "citations": [],
+            "warnings": list(result.warnings),
+            "counts": result.counts.to_dict() if result.counts else None,
+        }
+
+    def answer(self, question, filters=None, top_k=10) -> dict:
+        return self.synthesize(_fake_result([_case("介休樊王")]))
+
+
+class TestSupervisorAgent(unittest.TestCase):
+    """Supervisor 调度行为。"""
+
+    def _build(self, retrieval_result, pg_result=None, milvus_result=None):
+        """构造 Supervisor 及 mock 依赖。"""
+        settings = _settings()
+        retrieval = MagicMock()
+        retrieval.retrieve.return_value = retrieval_result
+        qa = _FakeQa()
+        pg_agent = MagicMock()
+        if pg_result is not None:
+            pg_agent.run.return_value = pg_result
+        milvus_agent = MagicMock()
+        if milvus_result is not None:
+            milvus_agent.run.return_value = milvus_result
+        object_agent = MagicMock()
+        object_agent.run.return_value = ResultMessage(
+            task_id="t", agent_id="object_agent",
+            status=SubAgentStatus.COMPLETED,
+            evidence={"images": []},
+            stats={"model_calls": 0, "tool_calls": 1, "elapsed_ms": 5},
+        )
+        supervisor = SupervisorAgent(
+            settings, retrieval, qa, pg_agent, milvus_agent, object_agent,
+            budget=AgentBudget(max_seconds=60, max_steps=4, max_model_calls=5),
+        )
+        return supervisor, qa
+
+    def test_fast_path_sufficient_no_agent_loop(self) -> None:
+        """站点级地点问句证据充分时直接合成，不进入 agent 循环。"""
+        supervisor, _qa = self._build(_fake_result([_case("介休樊王")]))
+        response = supervisor.answer("2025年7月28日山西哪个站温度最高")
+        self.assertEqual(response["termination_reason"], "completed")
+        self.assertEqual(response["agent_runs"], [])
+        location = response["cases"][0]["metrics"][0]["location"]
+        self.assertEqual(location, "介休樊王")
+
+    def test_city_level_with_station_location_upgrades_to_agent_loop(self) -> None:
+        """市级问句即使指标带站点 location 也须升级 Agent 循环获取市级信息。"""
+        pg_result = ResultMessage(
+            task_id="pg", agent_id="pg_agent",
+            status=SubAgentStatus.COMPLETED,
+            evidence={"cases": [_case("介休樊王").to_dict()]},
+            reflection="指标 location 仅为站点名，需原文补充市级归属",
+            suggested_next="milvus_agent",
+            stats={"model_calls": 0, "tool_calls": 2, "elapsed_ms": 10},
+        )
+        milvus_result = ResultMessage(
+            task_id="mv", agent_id="milvus_agent",
+            status=SubAgentStatus.COMPLETED,
+            evidence={"chunks": [{
+                "chunk_id": "chunk-1", "case_id": "c-2025-07-06",
+                "case_code": "2025-07-06", "chunk_type": "weather_facts",
+                "title": "过程特征及实况", "text": "最大值出现在运城永济蒲津渡",
+                "score": 0.9, "seq": 1,
+            }]},
+            reflection="文本块命中市级信息",
+            stats={"model_calls": 0, "tool_calls": 1, "elapsed_ms": 8},
+        )
+        supervisor, qa = self._build(
+            _fake_result([_case("介休樊王")]),  # 快速路径带站点 location
+            pg_result=pg_result,
+            milvus_result=milvus_result,
+        )
+        response = supervisor.answer("2025年7月28日山西哪个市温度最高")
+        self.assertEqual(response["termination_reason"], "completed")
+        self.assertEqual(len(response["agent_runs"]), 3)  # PG + Milvus + Object
+        chunks = qa.last_result.chunks
+        self.assertTrue(any("运城" in chunk.text for chunk in chunks))
+
+    def test_agent_loop_when_location_missing(self) -> None:
+        """快速路径缺 location 时进入 agent 循环（PG 反思 + Milvus 升级）。"""
+        pg_result = ResultMessage(
+            task_id="pg", agent_id="pg_agent",
+            status=SubAgentStatus.INSUFFICIENT,
+            evidence={"cases": [_case().to_dict()]},
+            reflection="结构化指标缺 location，需要原文",
+            suggested_next="milvus_agent",
+            stats={"model_calls": 0, "tool_calls": 2, "elapsed_ms": 10},
+        )
+        milvus_result = ResultMessage(
+            task_id="mv", agent_id="milvus_agent",
+            status=SubAgentStatus.COMPLETED,
+            evidence={"chunks": [{
+                "chunk_id": "chunk-1", "case_id": "c-2025-07-06",
+                "case_code": "2025-07-06", "chunk_type": "weather_facts",
+                "title": "过程特征及实况", "text": "最大值出现在永济蒲津渡",
+                "score": 0.9, "seq": 1,
+            }]},
+            reflection="文本块命中相关原文",
+            stats={"model_calls": 0, "tool_calls": 1, "elapsed_ms": 8},
+        )
+        supervisor, qa = self._build(
+            _fake_result([_case()]),  # 快速路径：无 location
+            pg_result=pg_result,
+            milvus_result=milvus_result,
+        )
+        response = supervisor.answer("2025年7月28日山西哪个市温度最高")
+        self.assertEqual(response["termination_reason"], "completed")
+        self.assertEqual(len(response["agent_runs"]), 3)  # PG + Milvus + Object
+        chunks = qa.last_result.chunks
+        self.assertTrue(any("永济蒲津渡" in chunk.text for chunk in chunks))
+
+    def test_budget_exceeded_degrade(self) -> None:
+        """预算超限（截止时间 0 秒）时降级回确定性管线。"""
+        settings = _settings()
+        retrieval = MagicMock()
+        retrieval.retrieve.return_value = _fake_result([_case()])
+        qa = _FakeQa()
+        supervisor = SupervisorAgent(
+            settings, retrieval, qa,
+            MagicMock(), MagicMock(), MagicMock(),
+            # 用 -1 秒保证 elapsed > max_seconds 恒成立，避免依赖墙钟竞态。
+            budget=AgentBudget(max_seconds=-1, max_steps=4, max_model_calls=5),
+        )
+        response = supervisor.answer("2025年7月28日山西哪个市温度最高")
+        self.assertEqual(response["termination_reason"], "timeout")
+        self.assertTrue(
+            any("Agent 循环终止" in w for w in response["warnings"])
+        )
+
+    def test_count_question_skips_fast_path_and_runs_two_stage(self) -> None:
+        """计数问题跳过快速路径：PG 计数 → Milvus 原文（case_ids 白名单）→ 合成。"""
+        pg_result = ResultMessage(
+            task_id="pg", agent_id="pg_agent",
+            status=SubAgentStatus.COMPLETED,
+            evidence={
+                "counts": {
+                    "total": 6,
+                    "groups": [{"key": "7", "count": 6, "dimension": "month"}],
+                    "case_ids": ["c1", "c2"],
+                },
+                "cases": [_case().to_dict()],
+            },
+            reflection="PG 计数命中 6 个例",
+            suggested_next="milvus_agent",
+            stats={"model_calls": 0, "tool_calls": 2, "elapsed_ms": 10},
+        )
+        milvus_result = ResultMessage(
+            task_id="mv", agent_id="milvus_agent",
+            status=SubAgentStatus.COMPLETED,
+            evidence={"chunks": [{
+                "chunk_id": "chunk-1", "case_id": "c1",
+                "case_code": "2025-07-01", "chunk_type": "weather_facts",
+                "title": "7月过程 -> 实况描述", "text": "过程最大降水量303mm",
+                "score": 0.9, "seq": 1,
+            }]},
+            reflection="文本块命中原文",
+            stats={"model_calls": 0, "tool_calls": 1, "elapsed_ms": 8},
+        )
+        supervisor, qa = self._build(
+            _fake_result([]),  # 快速路径不参与（计数问题跳过）
+            pg_result=pg_result,
+            milvus_result=milvus_result,
+        )
+        response = supervisor.answer(
+            "2025年7月山西发生了多少次灾害，分别是怎么个实况"
+        )
+
+        self.assertEqual(response["counts"]["total"], 6)
+        self.assertEqual(response["termination_reason"], "completed")
+        # PG 计数 + Milvus + Object 三阶段均执行。
+        self.assertEqual(len(response["agent_runs"]), 3)
+        self.assertEqual(qa.last_result.counts.total, 6)
+        self.assertTrue(any("303mm" in chunk.text for chunk in qa.last_result.chunks))
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+

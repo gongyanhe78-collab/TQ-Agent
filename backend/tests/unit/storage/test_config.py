@@ -34,6 +34,9 @@ class TestSettings(unittest.TestCase):
             "MINIO_ACCESS_KEY": "access",
             "MINIO_SECRET_KEY": "secret-key",
             "MINIO_SECURE": "true",
+            "MINIO_PUBLIC_ENDPOINT": "files.example.com",
+            "MINIO_PUBLIC_SECURE": "true",
+            "MINIO_PRESIGN_EXPIRY_SECONDS": "900",
             "MINIO_BUCKET_IMAGES": "images",
             "MINIO_BUCKET_SNAPSHOTS": "snapshots",
             "MINIO_BUCKET_ARTIFACTS": "artifacts",
@@ -41,7 +44,14 @@ class TestSettings(unittest.TestCase):
             "DASHSCOPE_BASE_URL": "https://example.com/v1",
             "DASHSCOPE_CHAT_MODEL": "chat-model",
             "DASHSCOPE_EMBEDDING_MODEL": "embedding-model",
+            "DASHSCOPE_RERANK_MODEL": "rerank-model",
+            "DASHSCOPE_RERANK_ENDPOINT": "https://example.com/rerank",
+            "RERANK_ENABLED": "true",
+            "RERANK_CANDIDATE_TOP_K": "25",
+            "RERANK_TIMEOUT_SECONDS": "15",
             "DASHSCOPE_EMBEDDING_BATCH_SIZE": "8",
+            "MODEL_CONNECT_TIMEOUT_SECONDS": "5",
+            "MODEL_READ_TIMEOUT_SECONDS": "30",
         }
 
         with patch.dict(os.environ, env, clear=True):
@@ -62,6 +72,9 @@ class TestSettings(unittest.TestCase):
         self.assertEqual(settings.milvus_rrf_k, 80)
         self.assertEqual(settings.object_endpoint, "s3.example.com:9000")
         self.assertTrue(settings.object_secure)
+        self.assertEqual(settings.object_public_endpoint, "files.example.com")
+        self.assertTrue(settings.object_public_secure)
+        self.assertEqual(settings.object_presign_expiry_seconds, 900)
         self.assertEqual(settings.object_bucket_images, "images")
         self.assertEqual(settings.object_bucket_snapshots, "snapshots")
         self.assertEqual(settings.object_bucket_artifacts, "artifacts")
@@ -69,7 +82,14 @@ class TestSettings(unittest.TestCase):
         self.assertEqual(settings.dashscope_base_url, "https://example.com/v1")
         self.assertEqual(settings.dashscope_chat_model, "chat-model")
         self.assertEqual(settings.dashscope_embedding_model, "embedding-model")
+        self.assertEqual(settings.dashscope_rerank_model, "rerank-model")
+        self.assertEqual(settings.dashscope_rerank_endpoint, "https://example.com/rerank")
+        self.assertTrue(settings.rerank_enabled)
+        self.assertEqual(settings.rerank_candidate_top_k, 25)
+        self.assertEqual(settings.rerank_timeout_seconds, 15)
         self.assertEqual(settings.embedding_batch_size, 8)
+        self.assertEqual(settings.model_connect_timeout_seconds, 5)
+        self.assertEqual(settings.model_read_timeout_seconds, 30)
 
     def test_boolean_and_default_values(self):
         """未配置时应使用安全的本地默认值。"""
@@ -81,7 +101,14 @@ class TestSettings(unittest.TestCase):
         self.assertEqual(settings.milvus_uri, "http://localhost:19530")
         self.assertEqual(settings.milvus_dense_dim, 1024)
         self.assertFalse(settings.object_secure)
+        self.assertEqual(settings.object_public_endpoint, "localhost:9000")
+        self.assertEqual(settings.object_presign_expiry_seconds, 3600)
         self.assertEqual(settings.object_bucket_images, "case-images")
+        self.assertEqual(settings.dashscope_rerank_model, "qwen3-rerank")
+        self.assertIn("dashscope.aliyuncs.com", settings.dashscope_rerank_endpoint)
+        self.assertTrue(settings.rerank_enabled)
+        self.assertEqual(settings.rerank_candidate_top_k, 30)
+        self.assertEqual(settings.rerank_timeout_seconds, 60)
 
 
 if __name__ == "__main__":

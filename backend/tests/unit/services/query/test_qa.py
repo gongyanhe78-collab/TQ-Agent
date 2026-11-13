@@ -1,0 +1,502 @@
+"""问答编排降级测试。"""
+
+import dataclasses
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
+
+from app.services.query.models import (
+    CaseEvidence,
+    ChunkEvidence,
+    CountEvidence,
+    CountGroup,
+    RetrievalResult,
+)
+from app.services.query.qa import QuestionAnswerAgent, verify_answer_against_evidence
+
+
+class _UnavailableChat:
+    """模拟未配置或不可用的云模型。"""
+
+    def is_available(self):
+        return False
+
+
+class _CaptureChat:
+    """记录证据上下文并返回固定回答。"""
+
+    def __init__(self):
+        self.context_blocks = []
+        self.system_prompt = ""
+
+    def is_available(self):
+        return True
+
+    def answer(self, **kwargs):
+        self.context_blocks = list(kwargs["context_blocks"])
+        self.system_prompt = str(kwargs["system_prompt"])
+        return "参照个例与候选个例均属于暴雨过程 [R1] [P1]。"
+
+
+class _RetryChat:
+    """首次返回非法引用，第二次在严格提示下返回合法引用。"""
+
+    def __init__(self):
+        self.calls = 0
+        self.system_prompts = []
+
+    def is_available(self):
+        return True
+
+    def answer(self, **kwargs):
+        self.calls += 1
+        self.system_prompts.append(str(kwargs["system_prompt"]))
+        if self.calls == 1:
+            return "错误引用 [C1]。"
+        return "参照个例与候选个例相似 [R1] [P1]。"
+
+
+class _FakeRetrieval:
+    """返回固定证据，隔离外部存储。"""
+
+    def retrieve(self, question, filters=None, top_k=10):
+        return RetrievalResult(
+            question=question,
+            route="hybrid",
+            filters={},
+            cases=[
+                CaseEvidence(
+                    case_id="case-1",
+                    case_code="2025-07-01",
+                    title="7月23-26日北部暴雨过程",
+                    start_date=None,
+                    end_date=None,
+                    disasters=("暴雨",),
+                    regions=("晋北",),
+                )
+            ],
+            chunks=[
+                ChunkEvidence(
+                    chunk_id="chunk-1",
+                    case_id="case-1",
+                    case_code="2025-07-01",
+                    chunk_type="weather_facts",
+                    title="7月过程 -> 实况描述",
+                    text="过程最大降水量303mm。",
+                    score=0.8,
+                )
+            ],
+            images=[],
+        )
+
+
+class _SimilarRetrieval:
+    """返回一个参照个例与一个相似候选。"""
+
+    def retrieve(self, question, filters=None, top_k=10):
+        return RetrievalResult(
+            question=question,
+            route="similar_cases",
+            filters={},
+            reference_cases=[
+                CaseEvidence(
+                    case_id="case-1",
+                    case_code="2025-07-03",
+                    title="7月23-26日北部暴雨过程",
+                    start_date=None,
+                    end_date=None,
+                )
+            ],
+            cases=[
+                CaseEvidence(
+                    case_id="case-2",
+                    case_code="2025-07-01",
+                    title="7月1-2日暴雨过程",
+                    start_date=None,
+                    end_date=None,
+                )
+            ],
+        )
+
+
+class TestQuestionAnswerFallback(unittest.TestCase):
+    """模型不可用时必须返回可追溯证据，而不是编造答案。"""
+
+    def test_fallback_keeps_citation(self):
+        """本地兜底回答应包含证据编号和原文。"""
+        agent = QuestionAnswerAgent(_FakeRetrieval(), _UnavailableChat())
+
+        result = agent.answer("2025年7月北部暴雨最大降水量是多少？")
+
+        self.assertFalse(result["llm_used"])
+        self.assertIn("[C1]", result["answer"])
+        self.assertIn("303mm", result["answer"])
+        self.assertEqual(result["chunks"][0]["chunk_id"], "chunk-1")
+
+    def test_similar_context_distinguishes_reference_and_candidates(self):
+        """相似问答必须明确标注参照个例，并生成 R 类引用。"""
+        chat = _CaptureChat()
+        agent = QuestionAnswerAgent(_SimilarRetrieval(), chat)
+
+        result = agent.answer("找几个和2025年7月23-26日北部暴雨相似的个例")
+
+        self.assertTrue(any("相似参照个例" in item for item in chat.context_blocks))
+        self.assertIn("【P1】", chat.context_blocks[-1])
+        self.assertIn("没有出现在证据块中的编号禁止使用", chat.system_prompt)
+        self.assertIn("不得把个例引用标成 [C]", chat.system_prompt)
+        self.assertIn("本次仅为相似个例检索，没有文本块", chat.system_prompt)
+        self.assertIn("R1、P1", chat.system_prompt)
+        self.assertEqual(result["reference_cases"][0]["case_id"], "case-1")
+        citation_ids = [item["citation_id"] for item in result["citations"]]
+        self.assertIn("R1", citation_ids)
+
+    def test_invalid_citation_triggers_one_strict_retry(self):
+        """模型引用未返回的 C 类证据时应严格重试一次。"""
+        chat = _RetryChat()
+        agent = QuestionAnswerAgent(_SimilarRetrieval(), chat)
+
+        result = agent.answer("找几个和2025年7月23-26日北部暴雨相似的个例")
+
+        self.assertEqual(chat.calls, 2)
+        self.assertIn("上一次回答使用了不存在的引用编号", chat.system_prompts[1])
+        self.assertNotIn("[C1]", result["answer"])
+        self.assertEqual(result["llm_status"], "ok")
+
+
+class _WrongCountChat:
+    """始终返回与证据冲突的灾害次数。"""
+
+    def __init__(self):
+        self.calls = 0
+
+    def is_available(self):
+        return True
+
+    def answer(self, **kwargs):
+        self.calls += 1
+        return "2025年7月共发生 4 次灾害 [P1]。"
+
+
+class _CorrectCountChat:
+    """返回与证据一致的灾害次数。"""
+
+    def __init__(self):
+        self.calls = 0
+
+    def is_available(self):
+        return True
+
+    def answer(self, **kwargs):
+        self.calls += 1
+        return "2025年7月共发生 6 次灾害 [P1] [P6]。"
+
+
+def _count_result(case_count: int) -> RetrievalResult:
+    """构造 N 个候选个例的检索结果。"""
+    return RetrievalResult(
+        question="2025年7月发生多少次灾害",
+        route="structured_cases",
+        filters={},
+        cases=[
+            CaseEvidence(
+                case_id=f"c-{index}",
+                case_code=f"2025-07-{index:02d}",
+                title=f"7月灾害过程{index}",
+                start_date=None,
+                end_date=None,
+                disasters=("暴雨",),
+            )
+            for index in range(1, case_count + 1)
+        ],
+    )
+
+
+def _count_result_with_counts(total: int, case_count: int) -> RetrievalResult:
+    """构造带确定性计数的检索结果（cases 数可少于 total）。"""
+    base = _count_result(case_count)
+    return dataclasses.replace(
+        base,
+        counts=CountEvidence(
+            total=total,
+            case_ids=[f"c-{index}" for index in range(1, case_count + 1)],
+            groups=[CountGroup(key="7月", count=total, dimension="month")],
+        ),
+    )
+
+
+def _chunk_result(*chunk_texts: str) -> RetrievalResult:
+    """构造仅含原文文本块证据的检索结果（无结构化指标）。"""
+    return RetrievalResult(
+        question="实况细节",
+        route="hybrid",
+        filters={},
+        cases=[],
+        chunks=[
+            ChunkEvidence(
+                chunk_id=f"chunk-{index}",
+                case_id=f"c-{index}",
+                case_code=f"2025-07-{index:02d}",
+                chunk_type="weather_facts",
+                title="实况描述",
+                text=chunk_text,
+                score=0.8,
+            )
+            for index, chunk_text in enumerate(chunk_texts, start=1)
+        ],
+    )
+
+
+class TestVerifyAnswerAgainstEvidence(unittest.TestCase):
+    """内容级校验：总量与带单位数值必须与证据一致。"""
+
+    def test_count_mismatch_fails(self):
+        """回答“共 4 次”与 6 个命中个例冲突时应校验失败。"""
+        result = _count_result(6)
+        self.assertFalse(
+            verify_answer_against_evidence("2025年7月共发生 4 次灾害", result)
+        )
+
+    def test_count_match_passes(self):
+        """回答“共 6 次”与 6 个命中个例一致时应校验通过。"""
+        result = _count_result(6)
+        self.assertTrue(
+            verify_answer_against_evidence("2025年7月共发生 6 次灾害", result)
+        )
+
+    def test_unsupported_number_fails(self):
+        """回答中出现证据里不存在的带单位数值时应校验失败。"""
+        result = _metric_result(303.0)
+        self.assertFalse(
+            verify_answer_against_evidence("最大降水量 999mm [P1]", result)
+        )
+
+    def test_supported_number_passes(self):
+        """回答中的数值能在指标值中找到时应校验通过。"""
+        result = _metric_result(303.0)
+        self.assertTrue(
+            verify_answer_against_evidence("最大降水量 303mm [P1]", result)
+        )
+
+    def test_empty_answer_fails(self):
+        """空回答一律视为未通过。"""
+        self.assertFalse(verify_answer_against_evidence("", _count_result(1)))
+
+    def test_count_verification_uses_counts_total(self):
+        """计数模式以 counts.total 为准，即使 cases 被 Milvus 裁剪。"""
+        result = _count_result_with_counts(total=6, case_count=2)
+
+        self.assertTrue(
+            verify_answer_against_evidence("2025年7月共发生 6 次灾害", result)
+        )
+        self.assertFalse(
+            verify_answer_against_evidence("2025年7月共发生 4 次灾害", result)
+        )
+
+    def test_range_numbers_extract_both_ends(self):
+        """“8-10级/50-100mm/0.1~2.5km”应提取区间两端正数，而非 -10/-100 伪影。"""
+        from app.services.query.qa import _measured_numbers
+
+        numbers = _measured_numbers("极大风速8-10级，降水50-100mm，能见度0.1~2.5km")
+
+        self.assertIn(8.0, numbers)
+        self.assertIn(10.0, numbers)
+        self.assertIn(50.0, numbers)
+        self.assertIn(100.0, numbers)
+        self.assertIn(0.1, numbers)
+        self.assertIn(2.5, numbers)
+        self.assertNotIn(-10.0, numbers)
+        self.assertNotIn(-100.0, numbers)
+
+    def test_chunk_evidence_supports_answer(self):
+        """原文文本块中的站点级数值应能支撑模型回答（解决丢字段误判）。"""
+        result = _chunk_result("过程最大降水量303mm，极大风速34.5m/s，达到12级。")
+
+        self.assertTrue(
+            verify_answer_against_evidence(
+                "最大降水量303mm，极大风速34.5m/s", result
+            )
+        )
+
+    def test_unsupported_number_with_chunks_still_fails(self):
+        """证据块里不存在的数值即使存在其他原文块也应校验失败。"""
+        result = _chunk_result("过程最大降水量303mm。")
+
+        self.assertFalse(
+            verify_answer_against_evidence(
+                "最大降水量999mm，极大风速34.5m/s", result
+            )
+        )
+
+    def test_comparison_multi_window_counts_pass(self) -> None:
+        """比较类答案（1月3次 + 7月6次）且证据含委派回复文本时应校验通过。"""
+        result = RetrievalResult(
+            question="2025年1月有几次灾害，跟7月的灾害次数有什么不同",
+            route="agent_loop",
+            filters={},
+            cases=[
+                CaseEvidence(
+                    case_id=f"c1-{index}",
+                    case_code=f"2025-01-{index:02d}",
+                    title=f"1月灾害过程{index}",
+                    start_date=None,
+                    end_date=None,
+                    disasters=("寒潮",),
+                )
+                for index in range(1, 4)
+            ],
+            counts=CountEvidence(total=3, case_ids=[]),
+            chunks=[
+                ChunkEvidence(
+                    chunk_id="delegate:pg_agent:2",
+                    case_id="",
+                    case_code="",
+                    chunk_type="delegate_reply",
+                    title="子Agent回复：pg_agent（2025年7月）",
+                    text="根据 PostgreSQL 统计结果，2025年7月共发生 **6** 次灾害。",
+                    score=1.0,
+                )
+            ],
+        )
+
+        self.assertTrue(
+            verify_answer_against_evidence(
+                "2025年1月共发生 3 次灾害，7月共发生 6 次灾害，7月是1月的2倍。",
+                result,
+            )
+        )
+
+    def test_comparison_hallucinated_total_fails(self) -> None:
+        """比较类答案中出现证据不支撑的总量（如幻觉 8 次）仍应校验失败。"""
+        result = RetrievalResult(
+            question="2025年1月有几次灾害，跟7月的灾害次数有什么不同",
+            route="agent_loop",
+            filters={},
+            cases=[
+                CaseEvidence(
+                    case_id=f"c1-{index}",
+                    case_code=f"2025-01-{index:02d}",
+                    title=f"1月灾害过程{index}",
+                    start_date=None,
+                    end_date=None,
+                    disasters=("寒潮",),
+                )
+                for index in range(1, 4)
+            ],
+            counts=CountEvidence(total=3, case_ids=[]),
+            chunks=[
+                ChunkEvidence(
+                    chunk_id="delegate:pg_agent:2",
+                    case_id="",
+                    case_code="",
+                    chunk_type="delegate_reply",
+                    title="子Agent回复：pg_agent（2025年7月）",
+                    text="根据 PostgreSQL 统计结果，2025年7月共发生 **6** 次灾害。",
+                    score=1.0,
+                )
+            ],
+        )
+
+        self.assertFalse(
+            verify_answer_against_evidence(
+                "2025年1月共发生 3 次灾害，7月共发生 8 次灾害。",
+                result,
+            )
+        )
+
+    def test_gongyou_phrasing_count_matches(self) -> None:
+        """“共有 N 次”表述也应参与数量断言（与“共发生 N 次”等价）。"""
+        result = _count_result(6)
+
+        self.assertTrue(
+            verify_answer_against_evidence("2025年7月共有 6 次灾害", result)
+        )
+        self.assertFalse(
+            verify_answer_against_evidence("2025年7月共有 4 次灾害", result)
+        )
+
+    def test_markdown_bold_count_matches(self):
+        """“共发生 **6** 次灾害”应通过数量断言。"""
+        result = _count_result(6)
+
+        self.assertTrue(
+            verify_answer_against_evidence("2025年7月共发生 **6** 次灾害", result)
+        )
+
+
+class TestSynthesizeVerificationGate(unittest.TestCase):
+    """synthesize 必须先过内容校验，失败重试后降级为确定性兜底。"""
+
+    def test_wrong_count_retries_then_falls_back(self):
+        """模型持续报错次数时，重试一次后降级为模板化统计回答。"""
+        chat = _WrongCountChat()
+        agent = QuestionAnswerAgent(_FakeRetrieval(), chat)
+        result = _count_result(6)
+
+        response = agent.synthesize(result)
+
+        self.assertEqual(chat.calls, 2)
+        self.assertEqual(response["llm_status"], "invalid_content")
+        self.assertIn("共发生 6 次灾害", response["answer"])
+        self.assertTrue(any("内容与证据不一致" in w for w in response["warnings"]))
+
+    def test_correct_count_passes_without_retry(self):
+        """模型回答次数正确时不触发重试，保持 ok 状态。"""
+        chat = _CorrectCountChat()
+        agent = QuestionAnswerAgent(_FakeRetrieval(), chat)
+        result = _count_result(6)
+
+        response = agent.synthesize(result)
+
+        self.assertEqual(chat.calls, 1)
+        self.assertEqual(response["llm_status"], "ok")
+        self.assertIn("共发生 6 次灾害", response["answer"])
+
+    def test_count_fallback_is_deterministic(self):
+        """模型不可用时计数类问题直接给出命中个例清单。"""
+        agent = QuestionAnswerAgent(_FakeRetrieval(), _UnavailableChat())
+        response = agent.synthesize(_count_result(3))
+        self.assertFalse(response["llm_used"])
+        self.assertIn("共发生 3 次灾害", response["answer"])
+        self.assertIn("[P1]", response["answer"])
+
+    def test_count_fallback_uses_counts_total_and_groups(self):
+        """计数兜底以 counts.total 为准，并输出分组统计。"""
+        agent = QuestionAnswerAgent(_FakeRetrieval(), _UnavailableChat())
+        response = agent.synthesize(_count_result_with_counts(total=6, case_count=2))
+        self.assertIn("共发生 6 次灾害", response["answer"])
+        self.assertIn("分组统计：7月 6次", response["answer"])
+
+
+def _metric_result(value: float) -> RetrievalResult:
+    """构造带指标值的检索结果。"""
+    from app.services.query.models import MetricEvidence
+
+    return RetrievalResult(
+        question="最大降水量是多少",
+        route="structured_cases",
+        filters={},
+        cases=[
+            CaseEvidence(
+                case_id="c-1",
+                case_code="2025-07-03",
+                title="7月23-26日北部暴雨过程",
+                start_date=None,
+                end_date=None,
+                disasters=("暴雨",),
+                metrics=(
+                    MetricEvidence(
+                        code="precipitation_total_max",
+                        name="过程最大降水量",
+                        unit="mm",
+                        value=value,
+                    ),
+                ),
+            )
+        ],
+    )
+
+
+if __name__ == "__main__":
+    unittest.main()

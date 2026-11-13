@@ -32,21 +32,21 @@ Builder 之后**先做“检索层 + 问答主链路的垂直切片”**，而�
 | 领域层（taxonomy/models/parsing/chunking/metrics） | ✅ 已完成 |
 | 存储层（PG Schema + 种子 + Milvus collection + 对象存储 bucket） | ✅ 已完成 |
 | Builder（PDF → PG → Milvus chunk 向量 → SeaweedFS 图片） | ✅ 已完成，7 份 PDF 全量入库 |
-| 检索层（结构化过滤 + 向量召回 + 融合排序） | ⬜ 未开始 |
-| API 与问答 Agent（运行时主链路） | ⬜ 未开始 |
-| 评测回归 | ⬜ 未开始 |
+| 检索层（结构化过滤 + 混合召回 + RRF + 相似个例） | ✅ 核心链路已完成 |
+| API 与问答 Agent（普通接口 + SSE + 引用校验） | ✅ 核心链路已完成 |
+| 评测回归 | 🟡 5 题问答冒烟达到 100%；100 题 chunk 检索与 RAGAS 已完成 |
 | 企业化三阶段 | ⬜ 未开始 |
 
 ### 1.1 Builder 阶段遗留的收尾项（建议在进入检索层前或并行完成）
 
 这些是“数据底座”内部的缺口，不阻塞主链路，但应在进入问答前定稿：
 
-1. `case_embedding` 个例级向量尚未写入（当前只有 `chunk_embedding`）；
+1. `case_embedding` 已完成 24 个个例画像向量构建，并用于参照个例相似检索；
 2. `metric_review` 表已建，但未自动生成人工复核清单（语义边界指标、低置信关联）；
 3. `DEV-DOC/2026-11-11-image-type-review.md` 中 `low/medium` 置信图片待人工确认；
 4. 图片-灾种映射对泛化图件较宽（445 条），建议先定“哪些图只挂主灾种”的规则。
 
-建议：收尾项 1、2 与检索层并行；3、4 走人工清单，不阻塞代码推进。
+建议：收尾项 2~4 走人工清单，不阻塞运行期链路推进。
 
 ---
 
@@ -59,9 +59,9 @@ Builder 之后**先做“检索层 + 问答主链路的垂直切片”**，而�
 | 1 领域层 | 前置基础 | ✅ |
 | 2 存储层 | 前置基础（部分对应第一阶段基础设施） | ✅ |
 | 3 Builder | 前置基础 | ✅ |
-| 4 检索层 | 第二阶段“企业化运行时”的前半段 | ⬜ 下一步 |
-| 5 API 与问答 Agent | 第二阶段“企业化运行时”的后半段 | ⬜ |
-| 6 评测回归 | 贯穿第二阶段 + 第三阶段 | ⬜ |
+| 4 检索层 | 第二阶段“企业化运行时”的前半段 | ✅ 核心完成，qwen3-rerank 已接入 |
+| 5 API 与问答 Agent | 第二阶段“企业化运行时”的后半段 | 🟡 普通/SSE 主链路完成，多轮与前端待接 |
+| 6 评测回归 | 贯穿第二阶段 + 第三阶段 | 🟡 5 题问答冒烟、100 题检索/RAGAS 已完成，路由与拒答黄金集待扩展 |
 | —— | 第一阶段：身份、数据归属与可重复运行 | ⬜（基础设施已有，缺 Auth/会话/迁移） |
 | —— | 第三阶段：可靠性、安全与交付闭环 | ⬜ |
 
@@ -69,7 +69,7 @@ Builder 之后**先做“检索层 + 问答主链路的垂直切片”**，而�
 
 ---
 
-## 3. 阶段 A：检索层（下一步，最高优先级）
+## 3. 阶段 A：检索层（核心已完成）
 
 目标：让 `chunk_embedding` 能被检索，并支持 PG 结构化过滤。
 
@@ -80,18 +80,19 @@ Builder 之后**先做“检索层 + 问答主链路的垂直切片”**，而�
 | A1 | Milvus 混合检索适配器：dense + BM25 稀疏 + RRF 融合，按 `case_id/case_code` 过滤 | `services/vector/milvus_document_store.py`、`services/vector/contracts.py`、`services/vector/factory.py` |
 | A2 | PG 结构化查询仓库：灾种家族展开、区域别名展开、时间窗、指标阈值过滤 → `case_id` 白名单 | `services/query/structured_query.py`、`agents/query_intent/knowledge.py` |
 | A3 | 检索编排：先 PG 白名单，再 Milvus 召回，融合排序，输出带 `chunk_id` 的候选证据 | `services/query/document_retrieval.py`、`services/query/evidence_window.py` |
-| A4 | 模型客户端：chat / embedding / rerank（DashScope OpenAI 兼容） | `services/model_client/chat.py`、`embedding.py`、`rerank.py` |
+| A4 | 模型客户端：chat / embedding / rerank（DashScope OpenAI 兼容） | chat、embedding、rerank 均已完成 |
 
 ### 3.2 验收
 
-- 给定“灾种 + 区域 + 时间 + 指标”结构化条件，能从 PG 得到正确的 `case_id`；
-- 给定自然语言问题，能从 Milvus 召回相关 `chunk_id`，并且过滤条件生效；
-- 稠密、稀疏两路检索都能返回结果，RRF 融合可复现；
-- 对 24 个过程做一次全量 `hit@3 / recall@5` 小样评估，作为后续评测基线。
+- ✅ 给定“灾种 + 区域 + 时间 + 指标”结构化条件，能从 PG 得到正确的 `case_id`；
+- ✅ 给定自然语言问题，能从 Milvus 召回相关 `chunk_id`，并且过滤条件生效；
+- ✅ 稠密、稀疏两路检索都能返回结果，RRF 融合可复现；
+- ✅ 参照个例画像向量支持 `case_embedding` 相似检索；
+- ✅ 100 条真实 chunk 黄金问题已完成 `hit@3 / hit@5 / recall@5 / MRR` 与 RAGAS 评估。
 
 ---
 
-## 4. 阶段 B：API 与问答 Agent（主链路垂直切片）
+## 4. 阶段 B：API 与问答 Agent（核心已完成）
 
 目标：让系统能“问一句、回一句”，并把检索证据带进回答。
 
@@ -107,9 +108,11 @@ Builder 之后**先做“检索层 + 问答主链路的垂直切片”**，而�
 
 ### 4.2 验收
 
-- `/api/query/stream`（或等价入口）能回答 7 类问题：路由、检索、统计、RAG、相似匹配、多轮、无结果拒答；
-- 回答引用能回查 `chunk_id/source_text`，不编造证据；
-- 模型不可用时能降级返回结构化证据或明确“无答案”。
+- ✅ `/api/query` 与 `/api/query/stream` 已可用；
+- ✅ 路由、检索、统计、RAG、相似匹配、无结果拒答已有自动化冒烟覆盖；
+- ✅ 回答引用可回查 `chunk_id/source_text`，未知引用触发严格重试；
+- ✅ 模型不可用时能降级返回结构化证据或明确“无答案”；
+- ⬜ 多轮会话与最小前端尚未接入。
 
 > 阶段 B 完成即形成**第一个完整垂直切片**，之后企业化三阶段才有落点。
 
@@ -192,9 +195,9 @@ Builder 之后**先做“检索层 + 问答主链路的垂直切片”**，而�
 
 | 里程碑 | 内容 | 判断是否进入下一阶段 |
 |---|---|---|
-| M0 | Builder 收尾（case_embedding / metric_review / 图片抽检） | 24 个过程、204 张图、166 块可查 |
-| M1 | 检索层（阶段 A） | PG 白名单 + Milvus 混合召回可复现 |
-| M2 | 问答主链路（阶段 B） | 7 类问题端到端可答、证据可回查 |
+| M0 | Builder 收尾（case_embedding 已完成，人工复核待做） | 24 个过程、24 个画像向量、204 张图、166 块可查 |
+| M1 | 检索层（阶段 A） | ✅ PG 白名单 + Milvus 混合召回 + 相似个例可复现 |
+| M2 | 问答主链路（阶段 B） | 🟡 普通/SSE 与引用校验已通，多轮与前端待接 |
 | M3 | 企业化第一阶段（阶段 C） | 登录、数据隔离、一键启动 |
 | M4 | 企业化第二阶段（阶段 D） | 评测 Harness + 门禁 + 可观测 + 记忆 |
 | M5 | 企业化第三阶段（阶段 E） | 降级/备份/安全/CI/压测闭环 |
@@ -216,10 +219,10 @@ Builder 之后**先做“检索层 + 问答主链路的垂直切片”**，而�
 
 ## 10. 下一步建议（具体到文件）
 
-优先从 **A1 + A2** 开始：
+运行期核心链路已经打通，下一轮优先补质量和企业化边界：
 
-1. 在 `backend/app/storage/milvus/` 增加检索方法（当前只有 `insert/delete`），实现 dense + sparse + RRF；
-2. 在 `backend/app/storage/postgres/` 增加“结构化过滤仓库”，把灾种家族、区域别名、时间窗、指标阈值编译成 `case_id` 白名单；
-3. 用 `scripts/verify_pdf_build.py` 的思路补一个 `scripts/verify_retrieval.py`，先对 24 个过程跑 `hit@3 / recall@5` 基线。
-
-这一步完成后，再进入 B1（意图路由）与 B4（FastAPI + SSE 入口）。
+1. 扩展 `backend/evals/runtime_smoke.json` 为正式黄金集，覆盖路由、RAG、统计、相似、多轮、拒答六类；
+2. 在 `scripts/evaluate_runtime.py` 增加完整检索指标（hit@3、recall@5、abstention accuracy）；
+3. 按 `DEV-DOC/evaluation/02-runtime-ragas-retrieval-evaluation.md` 的边界，继续扩充人工改写和 hard negative 检索集；
+4. 为 SSE 增加引用缓冲校验、断连取消与幂等键；
+5. 进入阶段 C：用户、会话、消息、权限和 Redis 降级。

@@ -1,0 +1,56 @@
+{
+  "dataset_version": "runtime-smoke-v1",
+  "knowledge_version": "risk-rebuild-20261111",
+  "cases": [
+    {
+      "id": "structured-max-rain",
+      "category": "结构化指标",
+      "question": "2025年7月23-26日晋北暴雨过程最大降水量是多少？",
+      "expected_route": "structured_cases",
+      "expected_case_codes": ["2025-07-03"],
+      "expected_chunk_types": [],
+      "required_facts": ["303"],
+      "top_k": 6
+    },
+    {
+      "id": "structured-max-wind",
+      "category": "结构化指标",
+      "question": "2025年5月2日雷暴大风过程的极大风速是多少？",
+      "expected_route": "structured_cases",
+      "expected_case_codes": ["2025-05-01"],
+      "expected_chunk_types": [],
+      "required_facts": ["37.4", "4"],
+      "top_k": 6
+    },
+    {
+      "id": "structured-high-temp",
+      "category": "结构化指标",
+      "question": "2025年7月28-31日高温过程的最高气温是多少？",
+      "expected_route": "structured_cases",
+      "expected_case_codes": ["2025-07-06"],
+      "expected_chunk_types": [],
+      "required_facts": ["46.8"],
+      "top_k": 6
+    },
+    {
+      "id": "hybrid-circulation",
+      "category": "混合检索",
+      "question": "2025年7月23-26日晋北暴雨的环流形势如何？",
+      "expected_route": "hybrid",
+      "expected_case_codes": ["2025-07-03"],
+      "expected_chunk_types": ["circulation"],
+      "required_facts": ["500hPa"],
+      "top_k": 6
+    },
+    {
+      "id": "similar-rainstorm",
+      "category": "相似个例",
+      "question": "找几个和2025年7月23-26日北部暴雨相似的个例",
+      "expected_route": "similar_cases",
+      "expected_case_codes": ["2025-07-01", "2025-07-02", "2025-07-04", "2025-05-05", "2025-06-02"],
+      "expected_chunk_types": [],
+      "required_facts": ["2025-07-03", "相似"],
+      "top_k": 5
+    }
+  ]
+}

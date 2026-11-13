@@ -3,8 +3,74 @@
 from __future__ import annotations
 
 import psycopg
+from psycopg.rows import dict_row
 
 from app.core.config import Settings
+from app.domain.taxonomy import expand_disaster_family
+
+
+def find_images_for_cases(
+    settings: Settings,
+    case_ids: list[str],
+    disaster_names: tuple[str, ...] = (),
+    limit: int = 12,
+) -> list[dict]:
+    """读取查询个例关联的图件，并按灾种家族优先收紧范围。
+
+    参数说明：
+        settings: 项目配置。
+        case_ids: PostgreSQL 已命中的个例标识。
+        disaster_names: 用户问题中的灾种；为空时返回个例全部图件。
+        limit: 单次回答最多返回的图件数。
+    返回：
+        图片元数据及其全部灾种标签，供运行期生成预签名 URL。
+    """
+    normalized_ids = [str(item) for item in dict.fromkeys(case_ids) if item]
+    if not normalized_ids:
+        return []
+    expanded_disasters = [
+        member
+        for name in disaster_names
+        for member in expand_disaster_family(name)
+    ]
+    expanded_disasters = list(dict.fromkeys(expanded_disasters))
+    filter_by_disaster = bool(expanded_disasters)
+    with psycopg.connect(settings.postgres_dsn, row_factory=dict_row) as connection:
+        rows = connection.execute(
+            """
+            SELECT im.image_id::text AS image_id, im.case_id::text AS case_id,
+                   im.image_type, im.minio_bucket, im.minio_object, im.caption,
+                   COALESCE(
+                       array_agg(DISTINCT dt.name ORDER BY dt.name)
+                           FILTER (WHERE dt.name IS NOT NULL),
+                       ARRAY[]::varchar[]
+                   ) AS disasters
+            FROM image_metadata im
+            LEFT JOIN image_disaster ild ON ild.image_id = im.image_id
+            LEFT JOIN disaster_type dt ON dt.disaster_id = ild.disaster_id
+            WHERE im.case_id::text = ANY(%s)
+              AND (
+                  %s = FALSE OR EXISTS (
+                      SELECT 1
+                      FROM image_disaster fid
+                      JOIN disaster_type fdt ON fdt.disaster_id = fid.disaster_id
+                      WHERE fid.image_id = im.image_id
+                        AND fdt.name = ANY(%s)
+                  )
+              )
+            GROUP BY im.image_id, im.case_id, im.image_type,
+                     im.minio_bucket, im.minio_object, im.caption, im.source_page
+            ORDER BY im.source_page NULLS LAST, im.image_id
+            LIMIT %s
+            """,
+            (
+                normalized_ids,
+                filter_by_disaster,
+                expanded_disasters,
+                max(1, limit),
+            ),
+        ).fetchall()
+    return [dict(row) for row in rows]
 
 
 def delete_images_by_source_pdf(settings: Settings, source_pdf: str) -> int:

@@ -83,6 +83,7 @@ def build_prompt(case: ParsedCase, body: str) -> str:
     return f"""请从下面天气过程全文里抽取全部指标值，输出 JSON。
 
 【过程标题】{case.case.title}
+【过程年份】{case.case.year or "未知"}
 【灾种】{", ".join(disasters) or "未知"}
 【重点关注指标（提示，非限制）】{", ".join(focus) or "无"}
 
@@ -94,7 +95,7 @@ def build_prompt(case: ParsedCase, body: str) -> str:
 2. 指标名与数值必须对应，数值须能在原文找到，不得编造；
 3. 同一指标可有多条（如多日能见度、多级大风站数、多日降温、国家站/区域站分别统计）；
 4. 统计类（"共N站出现X级以上大风"、"X级以上的有N站"、"风力在X级及以上的有N站"）一律用 wind_speed_ge_threshold_count，记录 threshold（级数）与 stat_count（站数）；
-5. 极值记录 location（站点/区域）与 occurred_on（如原文有日期）；等级用 scale 字段（如"12级"、"8-10级"，不加空格）；
+5. 极值记录 location（站点/区域）与 occurred_on：原文有明确年份则用该日期，只有月日没有年份时一律用过程年份 {case.case.year or "未知"}；若数值出自日界统计区间（如"28日08时-29日08时"），occurred_on 取区间开始日（如 28 日）；等级用 scale 字段（如"12级"、"8-10级"，不加空格）；
 6. 计数类指标（暴雨站数 rainstorm_station_count、短时强降水站次 short_duration_heavy_rain_hours、降水县数 precipitation_county_count 等）的数量一律填 stat_count 字段，不要填 value；
 7. 指标语义区分：
    - 最大风速 wind_max_speed（平均风极值，如"最大五台山中台18.4m/s"）与极大风速 wind_gust_max_speed（阵风极值，如"极大风…最大五台山25.7m/s"）不要混用；

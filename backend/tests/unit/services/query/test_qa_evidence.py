@@ -1,0 +1,123 @@
+"""问答证据上下文与引用构造测试：图片上下文、结构化事实注入与 [I] 引用。"""
+
+import dataclasses
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
+
+from app.services.query.models import (
+    CaseEvidence,
+    CountEvidence,
+    CountGroup,
+    ImageEvidence,
+    RetrievalResult,
+)
+from app.services.query.qa_evidence import (
+    build_citations,
+    build_context_blocks,
+    build_structured_facts,
+    build_system_prompt,
+    citations_supported,
+)
+
+
+def _result_with_images(case_count: int = 2, image_count: int = 1) -> RetrievalResult:
+    """构造带候选个例与图件的检索结果。"""
+    cases = [
+        CaseEvidence(
+            case_id=f"c-{index}",
+            case_code=f"2025-07-{index:02d}",
+            title=f"7月灾害过程{index}",
+            start_date=None,
+            end_date=None,
+            disasters=("暴雨",),
+            regions=("晋北",),
+        )
+        for index in range(1, case_count + 1)
+    ]
+    images = [
+        ImageEvidence(
+            image_id=f"img-{index}",
+            case_id=f"c-{index}",
+            image_type="temperature",
+            caption=f"图{index} 山西省最高气温分布",
+            object_bucket="case-images",
+            object_key=f"{index}.png",
+            disasters=("高温",),
+            url=f"http://localhost:9000/case-images/{index}.png",
+        )
+        for index in range(1, image_count + 1)
+    ]
+    return RetrievalResult(
+        question="2025年7月高温过程，请返回相关图片",
+        route="hybrid",
+        filters={},
+        cases=cases,
+        images=images,
+    )
+
+
+class TestQaEvidence(unittest.TestCase):
+    """证据上下文与引用必须同时覆盖文本、个例与图件。"""
+
+    def test_image_blocks_enter_context(self):
+        """图件应以【I】块进入模型上下文，包含图注与访问地址。"""
+        result = _result_with_images()
+        blocks = build_context_blocks(result, max_context_chunks=6)
+        image_blocks = [block for block in blocks if block.startswith("【I1】")]
+        self.assertEqual(len(image_blocks), 1)
+        self.assertIn("所属个例", image_blocks[0])
+        self.assertIn("图1 山西省最高气温分布", image_blocks[0])
+        self.assertIn("http://localhost:9000/case-images/1.png", image_blocks[0])
+
+    def test_structured_facts_include_counts(self):
+        """确定性计数应作为结构化事实注入系统提示词。"""
+        result = dataclasses.replace(
+            _result_with_images(case_count=1, image_count=0),
+            counts=CountEvidence(
+                total=6,
+                case_ids=["c-1"],
+                groups=[CountGroup(key="7月", count=6, dimension="month")],
+            ),
+        )
+
+        facts = build_structured_facts(result)
+
+        self.assertIn("共 6 次灾害过程", facts)
+        self.assertIn("7月 6次", facts)
+        self.assertIn("必须等于该总数", facts)
+
+    def test_citations_include_image_type(self):
+        """引用应包含 evidence_type=image 的 I 类引用。"""
+        result = _result_with_images()
+        citations = build_citations(result, max_context_chunks=6)
+        image_citations = [
+            item for item in citations if item["evidence_type"] == "image"
+        ]
+        self.assertEqual(len(image_citations), 1)
+        self.assertEqual(image_citations[0]["citation_id"], "I1")
+        self.assertEqual(image_citations[0]["image_id"], "img-1")
+
+    def test_citations_supported_accepts_image_citation(self):
+        """回答中的 [I1] 引用应通过合法性校验。"""
+        result = _result_with_images()
+        citations = build_citations(result, max_context_chunks=6)
+        self.assertTrue(citations_supported("请参见图件 [I1]。", citations))
+
+    def test_structured_facts_inject_case_count(self):
+        """确定性结构化事实应注入命中个例总数，禁止模型自由推断。"""
+        result = _result_with_images(case_count=6)
+        prompt = build_system_prompt(result, max_context_chunks=6)
+        self.assertIn("本次命中共 6 个候选个例（P1~P6）", prompt)
+        self.assertIn("回答中的灾害次数/个例总数必须等于 6", prompt)
+
+    def test_structured_facts_empty_without_cases(self):
+        """无候选个例时不注入数量事实。"""
+        result = _result_with_images(case_count=0)
+        self.assertEqual(build_structured_facts(result), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

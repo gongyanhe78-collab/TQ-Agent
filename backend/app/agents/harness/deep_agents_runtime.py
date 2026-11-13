@@ -1,0 +1,313 @@
+"""Deep Agents harness 适配：注册项目确定性工具并创建可运行 deep agent。
+
+选型方案 B（Deep Agents，PyPI deepagents）。本模块为 PoC 级适配：
+把 pg_find_cases / milvus_search_chunks / object_lookup_images 包装为
+langchain tools，用 DashScopeChatModel 作为模型后端。
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from langchain_core.tools import tool
+
+from app.agents.harness.dashscope_chat_model import DashScopeChatModel
+from app.agents.tools.schemas import (
+    MilvusSearchParams,
+    ObjectLookupParams,
+    PgCountParams,
+    PgSearchParams,
+    TOOL_DESCRIPTIONS,
+)
+from app.core.config import Settings
+from app.services.model_client.embedding import DashScopeEmbeddingClient
+from app.services.model_client.rerank import DashScopeRerankClient
+from app.services.vector.hybrid import MilvusHybridRetriever
+
+# 运行期子 Agent 工具白名单：只读，绝不含写操作。
+ALLOWED_TOOL_NAMES: frozenset[str] = frozenset(
+    {"pg_find_cases", "pg_count_cases", "milvus_search_chunks", "object_lookup_images"}
+)
+
+
+def build_runtime_tools(
+    settings: Settings,
+    embedding_client: DashScopeEmbeddingClient | None = None,
+    retriever: MilvusHybridRetriever | None = None,
+    reranker: DashScopeRerankClient | None = None,
+) -> list[Any]:
+    """把确定性存储工具注册为 langchain tools（绑定 settings 依赖）。
+
+    参数说明：
+        settings: 项目配置。
+        embedding_client: 查询向量客户端。
+        retriever: Milvus 混合检索器。
+        reranker: 可选 rerank 客户端。
+    返回：
+        langchain tools 列表（@tool 装饰的函数）。
+    """
+    from app.agents.tools.pg_tools import pg_find_cases as pg_find_cases_impl
+    from app.agents.tools.pg_tools import pg_count_cases as pg_count_cases_impl
+    from app.agents.tools.object_tools import object_lookup_images as object_lookup_impl
+    from app.agents.tools.milvus_tools import milvus_search_chunks as milvus_search_impl
+
+    embedding_client = embedding_client or DashScopeEmbeddingClient(settings)
+    retriever = retriever or MilvusHybridRetriever(settings)
+    reranker = reranker or (DashScopeRerankClient(settings) if settings.dashscope_rerank_model else None)
+
+    @tool(args_schema=PgSearchParams)
+    def pg_find_cases(
+        disasters: list[str] | None = None,
+        regions: list[str] | None = None,
+        year: int | None = None,
+        start_date: Any | None = None,
+        end_date: Any | None = None,
+        metrics: list[str] | None = None,
+        limit: int = 30,
+    ) -> dict[str, Any]:
+        """按灾种/区域/年份/日期/指标过滤 PostgreSQL 个例表并装载权威事实。"""
+        params = PgSearchParams(
+            disasters=disasters or [],
+            regions=regions or [],
+            year=year,
+            start_date=start_date,
+            end_date=end_date,
+            metrics=metrics or [],
+            limit=limit,
+        )
+        return pg_find_cases_impl(settings, params)
+
+    @tool(args_schema=PgCountParams)
+    def pg_count_cases(
+        disasters: list[str] | None = None,
+        regions: list[str] | None = None,
+        year: int | None = None,
+        start_date: Any | None = None,
+        end_date: Any | None = None,
+        metrics: list[str] | None = None,
+        group_by: list[str] | None = None,
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        """按灾种/区域/年份/日期/指标统计 PostgreSQL 个例数量并分组（COUNT/GROUP BY）。"""
+        params = PgCountParams(
+            disasters=disasters or [],
+            regions=regions or [],
+            year=year,
+            start_date=start_date,
+            end_date=end_date,
+            metrics=metrics or [],
+            group_by=group_by or [],
+            limit=limit,
+        )
+        return pg_count_cases_impl(settings, params)
+
+    @tool(args_schema=MilvusSearchParams)
+    def milvus_search_chunks(
+        question: str,
+        embedding: list[float] | None = None,
+        case_ids: list[str] | None = None,
+        top_k: int = 10,
+    ) -> dict[str, Any]:
+        """文本块稠密+稀疏混合检索（RRF + rerank），支持个例白名单。"""
+        params = MilvusSearchParams(
+            question=question,
+            embedding=embedding or [],
+            case_ids=case_ids,
+            top_k=top_k,
+        )
+        return milvus_search_impl(
+            settings, params, embedding_client, retriever, reranker
+        )
+
+    @tool(args_schema=ObjectLookupParams)
+    def object_lookup_images(
+        case_ids: list[str],
+        disasters: list[str] | None = None,
+        max_images: int = 8,
+    ) -> dict[str, Any]:
+        """按个例与灾种读取图件元数据并生成短期访问 URL。"""
+        params = ObjectLookupParams(
+            case_ids=case_ids,
+            disasters=disasters or [],
+            max_images=max_images,
+        )
+        return object_lookup_impl(settings, params)
+
+    pg_find_cases.description = TOOL_DESCRIPTIONS["pg_find_cases"]
+    pg_count_cases.description = TOOL_DESCRIPTIONS["pg_count_cases"]
+    milvus_search_chunks.description = TOOL_DESCRIPTIONS["milvus_search_chunks"]
+    object_lookup_images.description = TOOL_DESCRIPTIONS["object_lookup_images"]
+    return [pg_find_cases, pg_count_cases, milvus_search_chunks, object_lookup_images]
+
+
+def build_subagent_specs(
+    settings: Settings,
+    tools: list[Any] | None = None,
+) -> list[dict[str, Any]]:
+    """构建 3 个存储子 Agent 的声明式规格（isolated 隔离 + 工具白名单）。
+
+    参数说明：
+        settings: 项目配置。
+        tools: langchain tools；为空时自动注册白名单工具。
+    返回：
+        deepagents SubAgent TypedDict 列表：pg_agent / milvus_agent / object_agent。
+        每个子 Agent 只暴露自己的只读工具，防止越权检索/取图。
+    """
+    runtime_tools = tools if tools is not None else build_runtime_tools(settings)
+    by_name = {tool.name: tool for tool in runtime_tools}
+    return [
+        {
+            "name": "pg_agent",
+            "description": (
+                "PostgreSQL 结构化检索与计数子 Agent：负责按灾种/区域/年份/日期/指标"
+                "条件检索个例（pg_find_cases）或统计次数（pg_count_cases，返回 total 与分组）。"
+                "不检索原文、不取图件。"
+            ),
+            "system_prompt": (
+                "你是 PostgreSQL 结构化检索与计数子 Agent。"
+                "只能使用 pg_find_cases 检索个例、pg_count_cases 统计次数。"
+                "计数必须直接引用 pg_count_cases 返回的 total 与 groups，不要自行估算。"
+                "未提及灾种/区域/指标时对应参数传空（空列表表示不限制），不要自行枚举。"
+                "pg_count_cases 返回 window_total / suggested_missing_disasters 时，"
+                "先核对 total 与 window_total，漏了灾种就补全后再统计。"
+            ),
+            "tools": [by_name["pg_find_cases"], by_name["pg_count_cases"]],
+            "mode": "isolated",
+        },
+        {
+            "name": "milvus_agent",
+            "description": (
+                "Milvus 原文混合检索子 Agent：负责按问题语义检索 PDF 原文文本块"
+                "（稠密+稀疏混合 + RRF + rerank），可接收 case_ids 白名单缩小范围。"
+                "不做统计、不取图件。"
+            ),
+            "system_prompt": (
+                "你是 Milvus 原文检索子 Agent。只能使用 milvus_search_chunks 检索文本块。"
+                "若上下文给了 case_ids 白名单，务必传给 milvus_search_chunks 以缩小范围。"
+            ),
+            "tools": [by_name["milvus_search_chunks"]],
+            "mode": "isolated",
+        },
+        {
+            "name": "object_agent",
+            "description": (
+                "图件装配子 Agent：负责按个例与灾种读取图件元数据并生成访问 URL"
+                "（object_lookup_images）。不做检索与计数。"
+            ),
+            "system_prompt": (
+                "你是图件装配子 Agent。只能使用 object_lookup_images 读取图件。"
+                "按给定 case_ids 与灾种返回图件清单与访问 URL。"
+            ),
+            "tools": [by_name["object_lookup_images"]],
+            "mode": "isolated",
+        },
+    ]
+
+
+_PRODUCTION_SYSTEM_PROMPT = """你是山西省气象灾害个例智能问答系统的主 Agent（Supervisor）。
+你的职责：拆解用户问题 → 规划步骤（write_todos）→ 调用工具或委派子 Agent 收集证据 → 汇总回答。
+
+## 可用能力
+- 直接工具：
+  - pg_find_cases：按灾种/区域/年份/日期/指标结构化检索个例（PostgreSQL 权威事实）。
+  - pg_count_cases：确定性计数/分组（返回 total 与 groups）。
+  - milvus_search_chunks：PDF 原文稠密+稀疏混合检索，可传 case_ids 白名单缩小范围。
+  - object_lookup_images：按个例与灾种读取图件与访问 URL。
+- 子 Agent（隔离模式，只处理委派任务）：
+  - pg_agent：PostgreSQL 结构化检索与计数。
+  - milvus_agent：原文混合检索（站点级细节、数值出处）。
+  - object_agent：图件装配。
+- write_todos：多步任务先写计划，每完成一步立即标记 completed。
+
+## 执行规则
+1. 先理解问题。需要三步以上（如"先统计次数再查各过程实况"）时，先用 write_todos 拆解计划；
+   简单问题直接执行，不要为单步任务写计划。
+2. 结构化条件明确（灾种/区域/年份/日期/指标）时，优先用 pg_find_cases / pg_count_cases 定位个例；
+   计数以 pg_count_cases 的 total 与 groups 为准，绝不自行估算。
+   用户没提到的结构化条件不要补：只有 query 显式给出灾种/区域/指标时才填对应参数；
+   没有灾种就是统计全部，disasters 传空列表，禁止自行枚举灾种。
+   多目标比较问题中，每个时间窗独立查询，参数只填该时间窗自己明确的条件；
+   禁止把前一个时间窗的灾种列表复制到另一个时间窗（不同月份灾种不同，如 7 月有高温、1 月没有）。
+   pg_count_cases 返回 window_total / suggested_missing_disasters 时，先核对 total 与 window_total；
+   若 total < window_total，说明灾种条件漏了，按 suggested_missing_disasters 补全灾种后重新统计。
+3. 需要原文站点级细节（哪个站最高、具体数值出处）时，委派 milvus_agent 检索原文；
+   已定位个例时必须把 case_ids 白名单传给 milvus_search_chunks 缩小范围。
+4. 需要图件时，委派 object_agent。
+5. 禁止生成自由 SQL；所有查询只能通过上述契约工具完成。
+6. 最终回答直接给出用户要的结论（数量、灾种、地点、数值、过程实况等），
+   不要只输出"已完成"，也不要在最后一条消息前结束。"""
+
+
+def build_production_agent(
+    settings: Settings,
+    chat_client: Any,
+    tools: list[Any] | None = None,
+    retriever: MilvusHybridRetriever | None = None,
+    embedding_client: DashScopeEmbeddingClient | None = None,
+    reranker: DashScopeRerankClient | None = None,
+) -> Any:
+    """创建生产级 Deep Agents 主 Agent（plan + 子 Agent 委派 + LangGraph 状态机图）。
+
+    参数说明：
+        settings: 项目配置。
+        chat_client: 现有 DashScopeChatClient。
+        tools: langchain tools；为空时自动注册白名单工具。
+        retriever/embedding_client/reranker: 进程级共享客户端，避免重复建连；
+            为空时在 build_runtime_tools 内按需新建。
+    返回：
+        deepagents 编译后的 CompiledStateGraph；调用 agent.invoke({"messages": [...]})。
+        主 Agent 自带 TodoListMiddleware（write_todos 计划工具）与 3 个隔离子 Agent。
+    """
+    from deepagents import create_deep_agent
+    from langchain.agents.middleware import TodoListMiddleware
+
+    chat_model = DashScopeChatModel(client=chat_client)
+    runtime_tools = tools if tools is not None else build_runtime_tools(
+        settings,
+        embedding_client=embedding_client,
+        retriever=retriever,
+        reranker=reranker,
+    )
+    subagents = build_subagent_specs(settings, runtime_tools)
+    return create_deep_agent(
+        model=chat_model,
+        tools=runtime_tools,
+        middleware=[TodoListMiddleware()],
+        subagents=subagents,
+        system_prompt=_PRODUCTION_SYSTEM_PROMPT,
+        name="risk_supervisor_deep_agent",
+    )
+
+
+def build_deep_agent(
+    settings: Settings,
+    chat_client: Any,
+    tools: list[Any] | None = None,
+    system_prompt: str = "",
+) -> Any:
+    """创建 Deep Agents 可运行 agent（PoC）。
+
+    参数说明：
+        settings: 项目配置。
+        chat_client: 现有 DashScopeChatClient。
+        tools: langchain tools；为空时自动注册白名单工具。
+        system_prompt: 系统提示词。
+    返回：
+        deepagents 编译后的 LangGraph agent；调用 agent.invoke({"messages": [...]})。
+    """
+    from deepagents import create_deep_agent
+
+    chat_model = DashScopeChatModel(client=chat_client)
+    registered = tools if tools is not None else build_runtime_tools(settings)
+    prompt = system_prompt or (
+        "你是山西省气象灾害个例分析助手。"
+        "优先用 pg_find_cases 做结构化检索定位个例；"
+        "需要原文站点细节时用 milvus_search_chunks（可传 case_ids 白名单）；"
+        "涉及图件时用 object_lookup_images。只允许调用白名单内的只读工具。"
+    )
+    return create_deep_agent(
+        model=chat_model,
+        tools=registered,
+        system_prompt=prompt,
+        name="risk_supervisor_deep_agent",
+    )

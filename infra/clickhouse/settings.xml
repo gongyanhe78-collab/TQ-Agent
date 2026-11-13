@@ -1,0 +1,9 @@
+<?xml version="1.0"?>
+<!-- ClickHouse 默认 profile 设置：Langfuse 4.78.0 迁移使用全文索引（TYPE text），需开启 allow_experimental_full_text_index。 -->
+<clickhouse>
+    <profiles>
+        <default>
+            <allow_experimental_full_text_index>1</allow_experimental_full_text_index>
+        </default>
+    </profiles>
+</clickhouse>

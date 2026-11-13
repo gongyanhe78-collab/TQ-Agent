@@ -1,6 +1,16 @@
 # 重建版基础设施 Compose（codex/rebuild）
 # 一键启动：docker compose up -d
 # 项目名固定为 risk-master-rebuild，网络 risk-stack，volume 加 risk- 前缀，避免与其他项目混淆。
+#
+# ⚠️ 镜像统一管理约定（务必遵守）：
+# 1. 本项目所有需要安装的 Docker 镜像一律加入下方 services，禁止单独 docker run 起容器，
+#    避免容器散落在不同项目导致混淆。
+# 2. 新增镜像前先确认本地没有重复/不兼容版本；发现旧版本残留（如 milvus 3.x、attu latest 等）
+#    应及时删除，避免多个版本混乱。
+# 3. 应用侧 chat / embedding / rerank 均走 DashScope 云 API（见 .env），无需本地模型镜像；
+#    如后续需要本地模型服务（如 rerank / embedding 容器化），也必须加在本 compose 中统一管理。
+# 4. Langfuse 可观测性（自托管，UI: http://localhost:3001）：镜像来源为 dockerproxy.net 代理源
+#    （阿里云源对该仓库 403、daocloud blob EOF），拉取后已打标准 tag，勿再单独 docker run。
 name: risk-master-rebuild
 
 services:
@@ -100,11 +110,165 @@ services:
     networks:
       - risk-stack
 
+  # ===== Langfuse 可观测性（自托管；云版国内被墙，本地部署；UI: http://localhost:3001）=====
+  # ZooKeeper：ClickHouse 集群表协调服务（Langfuse 迁移需要 ON CLUSTER + ReplicatedMergeTree）
+  zookeeper:
+    image: zookeeper:3.8
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+    volumes:
+      - risk-zookeeper-data:/data
+      - risk-zookeeper-datalog:/datalog
+    healthcheck:
+      test: ["CMD-SHELL", "zkServer.sh status || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+    networks:
+      - risk-stack
+
+  # ClickHouse：Langfuse 事件/分析存储（含内嵌 ZK 的替代：外部 ZooKeeper 提供协调）
+  clickhouse:
+    image: clickhouse/clickhouse-server:26.1-alpine   # 25.3 不支持 text(tokenizer) 全文索引语法，Langfuse 4.78.0 迁移需要 26.x
+    environment:
+      TZ: UTC
+      CLICKHOUSE_USER: default
+      CLICKHOUSE_PASSWORD: ${LANGFUSE_CLICKHOUSE_PASSWORD:-clickhouse_pwd}
+    volumes:
+      - risk-clickhouse-data:/var/lib/clickhouse
+      - ./infra/clickhouse/zookeeper.xml:/etc/clickhouse-server/config.d/zookeeper.xml:ro
+      - ./infra/clickhouse/settings.xml:/etc/clickhouse-server/config.d/settings.xml:ro
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - risk-stack
+
+  # 独立 redis：Langfuse 用 BullMQ 队列，业务 redis 是 allkeys-lru 缓存策略，
+  # 内存压力下可能驱逐队列任务；独立实例避免互相干扰（同一镜像，不算多版本）。
+  langfuse-redis:
+    image: public.ecr.aws/docker/library/redis:7.2.5-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - risk-langfuse-redis-data:/data
+    restart: unless-stopped
+    networks:
+      - risk-stack
+
+  # Langfuse Web：UI + API + 自动迁移（浏览器 http://localhost:3001）
+  langfuse-web:
+    image: langfuse/langfuse:4.78.0   # 已固定版本（与 latest digest 一致，防漂移）
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-risk}:${POSTGRES_PASSWORD:-risk_password}@postgres:5432/langfuse
+      CLICKHOUSE_URL: http://default:${LANGFUSE_CLICKHOUSE_PASSWORD:-clickhouse_pwd}@clickhouse:8123
+      CLICKHOUSE_MIGRATION_URL: clickhouse://default:${LANGFUSE_CLICKHOUSE_PASSWORD:-clickhouse_pwd}@clickhouse:9000
+      CLICKHOUSE_USER: default
+      CLICKHOUSE_PASSWORD: ${LANGFUSE_CLICKHOUSE_PASSWORD:-clickhouse_pwd}
+      REDIS_CONNECTION_STRING: redis://langfuse-redis:6379/0
+      S3_ENDPOINT: http://seaweedfs:9000
+      AWS_ACCESS_KEY_ID: ${MINIO_ACCESS_KEY:-risk_minio}   # AWS SDK 标准变量，OTel ingestion S3 上传需要
+      S3_ACCESS_KEY_ID: ${MINIO_ACCESS_KEY:-risk_minio}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_SECRET_KEY:-risk_minio_secret}   # AWS SDK 标准变量
+      S3_SECRET_ACCESS_KEY: ${MINIO_SECRET_KEY:-risk_minio_secret}
+      S3_BUCKET_NAME: langfuse
+      
+      LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://seaweedfs:9000
+      LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: ${MINIO_ACCESS_KEY:-risk_minio}
+      LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: ${MINIO_SECRET_KEY:-risk_minio_secret}
+      LANGFUSE_S3_EVENT_UPLOAD_REGION: us-east-1
+      LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
+      
+      LANGFUSE_S3_EVENT_UPLOAD_BUCKET: ${LANGFUSE_S3_EVENT_UPLOAD_BUCKET:-langfuse}
+      AWS_REGION: us-east-1   # AWS SDK v3 标准变量，OTel ingestion 的 S3 上传需要
+      S3_REGION: us-east-1
+      S3_FORCE_PATH_STYLE: "true"
+      NEXTAUTH_URL: http://localhost:3001
+      NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET:-change-me-to-random}
+      LANGFUSE_INIT_PROJECT_ID: ${LANGFUSE_INIT_PROJECT_ID:-risk-master}
+      LANGFUSE_INIT_ORG_ID: ${LANGFUSE_INIT_ORG_ID:-risk-master}
+      LANGFUSE_INIT_USER_EMAIL: ${LANGFUSE_INIT_USER_EMAIL:-admin@example.com}
+      LANGFUSE_INIT_USER_PASSWORD: ${LANGFUSE_INIT_USER_PASSWORD:-admin123}
+      LANGFUSE_INIT_PROJECT_NAME: ${LANGFUSE_INIT_PROJECT_NAME:-risk-master}
+      LANGFUSE_INIT_PROJECT_PUBLIC_KEY: ${LANGFUSE_INIT_PROJECT_PUBLIC_KEY:-}
+      LANGFUSE_INIT_PROJECT_SECRET_KEY: ${LANGFUSE_INIT_PROJECT_SECRET_KEY:-}
+      SALT: ${LANGFUSE_SALT}
+      HOSTNAME: "0.0.0.0"
+      TELEMETRY: "false"
+    ports:
+      - "3001:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      clickhouse:
+        condition: service_started
+      langfuse-redis:
+        condition: service_started
+      seaweedfs:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:3000/api/public/health >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    restart: unless-stopped
+    networks:
+      - risk-stack
+
+  # Langfuse Worker：异步 ingestion（trace 落库由它执行）
+  langfuse-worker:
+    image: langfuse/langfuse-worker:4.78.0
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-risk}:${POSTGRES_PASSWORD:-risk_password}@postgres:5432/langfuse
+      CLICKHOUSE_URL: http://default:${LANGFUSE_CLICKHOUSE_PASSWORD:-clickhouse_pwd}@clickhouse:8123
+      CLICKHOUSE_MIGRATION_URL: clickhouse://default:${LANGFUSE_CLICKHOUSE_PASSWORD:-clickhouse_pwd}@clickhouse:9000
+      CLICKHOUSE_USER: default
+      CLICKHOUSE_PASSWORD: ${LANGFUSE_CLICKHOUSE_PASSWORD:-clickhouse_pwd}
+      REDIS_CONNECTION_STRING: redis://langfuse-redis:6379/0
+      S3_ENDPOINT: http://seaweedfs:9000
+      AWS_ACCESS_KEY_ID: ${MINIO_ACCESS_KEY:-risk_minio}   # AWS SDK 标准变量，OTel ingestion S3 上传需要
+      S3_ACCESS_KEY_ID: ${MINIO_ACCESS_KEY:-risk_minio}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_SECRET_KEY:-risk_minio_secret}   # AWS SDK 标准变量
+      S3_SECRET_ACCESS_KEY: ${MINIO_SECRET_KEY:-risk_minio_secret}
+      S3_BUCKET_NAME: langfuse
+      
+      LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://seaweedfs:9000
+      LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: ${MINIO_ACCESS_KEY:-risk_minio}
+      LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: ${MINIO_SECRET_KEY:-risk_minio_secret}
+      LANGFUSE_S3_EVENT_UPLOAD_REGION: us-east-1
+      LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
+      
+      LANGFUSE_S3_EVENT_UPLOAD_BUCKET: ${LANGFUSE_S3_EVENT_UPLOAD_BUCKET:-langfuse}
+      AWS_REGION: us-east-1   # AWS SDK v3 标准变量，OTel ingestion 的 S3 上传需要
+      S3_REGION: us-east-1
+      S3_FORCE_PATH_STYLE: "true"
+      SALT: ${LANGFUSE_SALT}
+      TELEMETRY: "false"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      clickhouse:
+        condition: service_started
+      langfuse-redis:
+        condition: service_started
+      seaweedfs:
+        condition: service_started
+    restart: unless-stopped
+    networks:
+      - risk-stack
+
 volumes:
   risk-postgres-data:
   risk-milvus-data:
   risk-seaweedfs-data:
   risk-redis-data:
+  risk-clickhouse-data:
+  risk-langfuse-redis-data:
+  risk-zookeeper-data:
+  risk-zookeeper-datalog:
 
 networks:
   risk-stack:

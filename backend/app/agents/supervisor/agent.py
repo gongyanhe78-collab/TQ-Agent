@@ -1,0 +1,1003 @@
+"""主 Agent（Supervisor）ReAct 调度：快速路径 + 串行升级 + 早停 + 降级。
+
+调度顺序固定 PG → Milvus → Object；任一环节证据充分即早停，
+预算超限或异常时降级回确定性单轮管线（服务不挂）。
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+
+from app.agents.supervisor.budget import AgentBudget, BudgetTermination, BudgetTracker
+from app.agents.supervisor.converters import elapsed_ms, merge_cases, merge_chunks, merge_images
+from app.agents.supervisor.dispatch import (
+    dispatch_milvus,
+    dispatch_object,
+    dispatch_pg,
+    slots_from_intent,
+)
+from app.agents.supervisor.evidence import judge_evidence_sufficient
+from app.agents.supervisor.state import AgentState
+from app.core.langfuse import (
+    a_route_scope,
+    build_langchain_callback,
+    child_trace_scope,
+    current_request_id,
+    flush_langfuse,
+    root_trace_scope,
+    set_request_id,
+    set_trace_tags,
+    update_observation,
+)
+from app.services.query.intent import parse_query_intent
+from app.services.query.models import CountEvidence, CountGroup, RetrievalResult
+from app.services.query.qa import QuestionAnswerAgent, verify_answer_against_evidence
+from app.services.query.retrieval import QueryRetrievalService
+
+
+class SupervisorAgent:
+    """Supervisor 主 Agent：持有预算，调度三个存储子 Agent 并合成回答。
+
+    参数说明：
+        settings: 项目配置（含预算字段）。
+        retrieval: 确定性检索服务（快速路径与降级路径）。
+        qa: 证据约束问答 Agent（最终合成复用其 synthesize 方法）。
+        pg_agent/milvus_agent/object_agent: 三个存储子 Agent。
+        budget: AgentBudget；为空时从 settings 读取。
+    """
+
+    def __init__(
+        self,
+        settings: Any,
+        retrieval: QueryRetrievalService,
+        qa: QuestionAnswerAgent,
+        pg_agent: Any,
+        milvus_agent: Any,
+        object_agent: Any,
+        budget: AgentBudget | None = None,
+        deep_agent: Any | None = None,
+    ) -> None:
+        self.settings = settings
+        self.retrieval = retrieval
+        self.qa = qa
+        self.pg_agent = pg_agent
+        self.milvus_agent = milvus_agent
+        self.object_agent = object_agent
+        self.budget = budget or AgentBudget.from_settings(settings)
+        # Deep Agents 生产级 harness（CompiledStateGraph）；None 表示走确定性循环。
+        self.deep_agent = deep_agent
+
+    def answer(
+        self,
+        question: str,
+        filters: Any | None = None,
+        top_k: int = 10,
+        request_id: str = "",
+    ) -> dict[str, Any]:
+        """执行一次 Supervisor 调度的问答（Langfuse trace 包装）。
+
+        参数说明：
+            question: 用户问题。
+            filters: 可选 QueryFilters，显式覆盖文本推断。
+            top_k: 检索候选数。
+            request_id: HTTP 请求贯穿 ID；为空时使用 middleware 注入的上下文 ID。
+        返回：
+            与 QuestionAnswerAgent 兼容的响应结构，并新增
+            agent_runs / slots / termination_reason / budget 字段。
+        """
+        if request_id:
+            set_request_id(request_id)
+        with root_trace_scope(
+            name="supervisor_query",
+            trace_id=request_id or None,
+            input={
+                "question": question,
+                "filters": filters.to_dict() if filters else None,
+            },
+            metadata={"entry": "api.query"},
+        ) as root:
+            try:
+                response = self._answer_impl(question, filters, top_k)
+            except Exception as exc:
+                update_observation(
+                    root,
+                    output={"error": f"{type(exc).__name__}: {exc}"},
+                    level="ERROR",
+                )
+                raise
+            else:
+                update_observation(root, output={
+                    "termination_reason": response.get("termination_reason"),
+                    "budget": response.get("budget"),
+                    "slots": response.get("slots"),
+                    "agent_runs": response.get("agent_runs"),
+                    "answer_length": len(response.get("answer") or ""),
+                    "route": response.get("route"),
+                })
+                # 打 trace 标签（列表页 Tags 列可见）。
+                tags = []
+                if response.get("route"):
+                    tags.append(f"route:{response['route']}")
+                if response.get("termination_reason"):
+                    tags.append(f"termination:{response['termination_reason']}")
+                set_trace_tags(tags)
+            return response
+
+    def _answer_impl(
+        self,
+        question: str,
+        filters: Any | None = None,
+        top_k: int = 10,
+    ) -> dict[str, Any]:
+        """执行一次 Supervisor 调度的问答（不建 trace，供 answer 包装调用）。
+
+        参数说明：
+            question: 用户问题。
+            filters: 可选 QueryFilters，显式覆盖文本推断。
+            top_k: 检索候选数。
+        返回：
+            与 QuestionAnswerAgent 兼容的响应结构，并新增
+            agent_runs / slots / termination_reason / budget 字段。
+        """
+        tracker = BudgetTracker(self.budget)
+        intent = parse_query_intent(question, explicit_filters=filters, top_k=top_k)
+        slots = slots_from_intent(intent)
+        fast: RetrievalResult | None = None
+        # 计数类问题需要两阶段（PG 计数 + Milvus 原文详情），直接进入 Agent 循环。
+        if not slots.get("count_question"):
+            try:
+                fast = self.retrieval.retrieve(question, filters=filters, top_k=top_k)
+            except Exception as exc:
+                slots["fast_path_error"] = f"{type(exc).__name__}: {exc}"
+        if fast is not None:
+            try:
+                tracker.check()
+            except BudgetTermination as exc:
+                return self._degrade(
+                    question, filters, top_k, slots, tracker, [],
+                    exc.termination_reason,
+                )
+            sufficient, _reason = judge_evidence_sufficient(
+                slots, fast.cases, fast.chunks
+            )
+            # 含比较语义（multi_target）或存在未覆盖时间目标时，即使预检命中
+            # 也不短路，交给主 Agent 用 write_todos 拆成多个子任务再对比。
+            if sufficient and not slots.get("multi_target"):
+                with child_trace_scope(
+                    name="fast_path", as_type="chain",
+                    input={"route": fast.route,
+                           "hits": len(fast.cases) + len(fast.chunks)},
+                ) as span:
+                    response = self.qa.synthesize(fast)
+                    update_observation(span, output={
+                        "llm_used": response.get("llm_used"),
+                    })
+                return self._finalize(response, slots, tracker, [], "completed")
+        # 快速路径证据不足或失败：优先 Deep Agents 生产 harness（plan + 委派），
+        # 未配置或失败时降级回确定性 Agent 循环（串行升级）。
+        if self.deep_agent is not None:
+            return self._run_deep_agent(
+                question, filters, top_k, slots, fast, tracker
+            )
+        return self._run_agent_loop(
+            question, filters, top_k, slots, fast, tracker
+        )
+
+    def _run_agent_loop(
+        self,
+        question: str,
+        filters: Any | None,
+        top_k: int,
+        slots: dict[str, Any],
+        fast: RetrievalResult | None,
+        tracker: BudgetTracker,
+    ) -> dict[str, Any]:
+        """执行受预算约束的 ReAct 循环并合成回答。"""
+        state = AgentState(
+            request_id=current_request_id(),
+            question=question,
+            filters=filters,
+            top_k=top_k,
+            slots=slots,
+            warnings=list(fast.warnings) if fast else [],
+        )
+        if fast:
+            state.cases = list(fast.cases)
+            state.chunks = list(fast.chunks)
+            state.images = list(fast.images)
+        runs: list[dict[str, Any]] = []
+        try:
+            # Step 1：PG 子 Agent 反思重写（内部最多两轮检索）。
+            tracker.check()
+            tracker.steps += 1
+            with child_trace_scope(
+                name=f"pg_agent.step_{tracker.steps}", as_type="agent",
+                input={"question": question, "slots": slots},
+            ) as span:
+                pg_result = dispatch_pg(question, slots, fast, tracker, self.pg_agent)
+                update_observation(span, output={
+                    "status": pg_result.status.value,
+                    "cases": len(pg_result.evidence.get("cases") or []),
+                    "reflection": pg_result.reflection,
+                })
+            runs.append(pg_result.record_run(f"step{tracker.steps}", elapsed_ms(pg_result)))
+            state.cases = merge_cases(state.cases, pg_result.evidence.get("cases"))
+            state.warnings.extend(pg_result.warnings)
+            if slots.get("count_question") and pg_result.evidence.get("counts"):
+                # 计数模式：把确定性计数写入共享状态。
+                # total>0 时仍需 Milvus 拿原文详情（两阶段），因此不早停；
+                # total=0 时无个例可查，直接结束。
+                state.counts = _counts_from_dict(pg_result.evidence.get("counts"))
+                sufficient = state.counts.total <= 0
+            else:
+                sufficient, _reason = judge_evidence_sufficient(
+                    slots, state.cases, state.chunks
+                )
+            if not sufficient:
+                # Step 2：Milvus 子 Agent（带 PG case_ids 白名单）。
+                tracker.check()
+                tracker.steps += 1
+                case_ids = [case.case_id for case in state.cases] or None
+                if state.counts and state.counts.case_ids:
+                    case_ids = state.counts.case_ids
+                with child_trace_scope(
+                    name=f"milvus_agent.step_{tracker.steps}", as_type="agent",
+                    input={"question": question, "case_ids": case_ids},
+                ) as span:
+                    milvus_result = dispatch_milvus(
+                        question, slots, case_ids, top_k, tracker, self.milvus_agent
+                    )
+                    update_observation(span, output={
+                        "status": milvus_result.status.value,
+                        "chunks": len(milvus_result.evidence.get("chunks") or []),
+                        "reflection": milvus_result.reflection,
+                    })
+                runs.append(milvus_result.record_run(
+                    f"step{tracker.steps}", elapsed_ms(milvus_result)
+                ))
+                state.chunks = merge_chunks(
+                    state.chunks, milvus_result.evidence.get("chunks")
+                )
+                state.warnings.extend(milvus_result.warnings)
+                sufficient, _reason = judge_evidence_sufficient(
+                    slots, state.cases, state.chunks
+                )
+            if state.has_evidence():
+                # Step 3：Object 子 Agent 装配图件（失败不阻断回答）。
+                try:
+                    tracker.check()
+                    tracker.steps += 1
+                    with child_trace_scope(
+                        name=f"object_agent.step_{tracker.steps}", as_type="agent",
+                        input={"case_ids": [c.case_id for c in state.cases]},
+                    ) as span:
+                        obj_result = dispatch_object(state, tracker, self.object_agent)
+                        update_observation(span, output={
+                            "status": obj_result.status.value,
+                            "images": len(obj_result.evidence.get("images") or []),
+                            "reflection": obj_result.reflection,
+                        })
+                    runs.append(obj_result.record_run(
+                        f"step{tracker.steps}", elapsed_ms(obj_result)
+                    ))
+                    state.images = merge_images(
+                        state.images, obj_result.evidence.get("images")
+                    )
+                    state.warnings.extend(obj_result.warnings)
+                except BudgetTermination:
+                    raise
+                except Exception as exc:
+                    state.warnings.append(f"图件装配降级：{type(exc).__name__}")
+            result = self._build_result(state)
+            with child_trace_scope(
+                name="synthesize", as_type="chain",
+                input={"route": result.route},
+            ) as span:
+                response = self.qa.synthesize(result)
+                update_observation(span, output={
+                    "llm_used": response.get("llm_used"),
+                })
+            return self._finalize(
+                response, slots, tracker, runs,
+                "completed" if state.has_evidence() else "no_evidence",
+            )
+        except BudgetTermination as exc:
+            return self._degrade(question, filters, top_k, slots, tracker, runs,
+                                 exc.termination_reason)
+        except Exception as exc:
+            return self._degrade(question, filters, top_k, slots, tracker, runs,
+                                 "internal_error", extra_warning=str(exc))
+
+    def _run_deep_agent(
+        self,
+        question: str,
+        filters: Any | None,
+        top_k: int,
+        slots: dict[str, Any],
+        fast: RetrievalResult | None,
+        tracker: BudgetTracker,
+    ) -> dict[str, Any]:
+        """Deep Agents 生产路径：确定性预检 → 图委派（plan + 子 Agent）→ 证据合并 → 合成。
+
+        参数说明：
+            question: 用户问题。
+            filters: 可选 QueryFilters，显式覆盖文本推断。
+            top_k: 检索候选数。
+            slots: 意图槽位。
+            fast: 快速路径检索结果。
+            tracker: 预算计数器。
+        返回：
+            与 _answer_impl 一致的标准响应；预算超限或异常时降级回确定性单轮管线。
+        """
+        state = AgentState(
+            request_id=current_request_id(),
+            question=question,
+            filters=filters,
+            top_k=top_k,
+            slots=slots,
+            warnings=list(fast.warnings) if fast else [],
+        )
+        if fast:
+            state.cases = list(fast.cases)
+            state.chunks = list(fast.chunks)
+            state.images = list(fast.images)
+        runs: list[dict[str, Any]] = []
+        try:
+            # 1) 确定性预检：PG 计数/检索，保证 counts 与 case_ids 白名单准确。
+            tracker.check()
+            tracker.steps += 1
+            with child_trace_scope(
+                name=f"deep_prepass.step_{tracker.steps}", as_type="agent",
+                input={"question": question, "slots": slots},
+            ) as span:
+                pg_result = dispatch_pg(question, slots, fast, tracker, self.pg_agent)
+                update_observation(span, output={
+                    "status": pg_result.status.value,
+                    "cases": len(pg_result.evidence.get("cases") or []),
+                    "counts": bool(pg_result.evidence.get("counts")),
+                })
+            runs.append(pg_result.record_run(
+                f"step{tracker.steps}", elapsed_ms(pg_result)
+            ))
+            state.cases = merge_cases(state.cases, pg_result.evidence.get("cases"))
+            if pg_result.evidence.get("counts"):
+                state.counts = _counts_from_dict(pg_result.evidence["counts"])
+
+            # 1.5) 确定性短路：纯结构化/计数问题（证据已覆盖且不含深度编排信号）
+            #      直接合成，避免无谓的 LLM plan 与委派开销。
+            sufficient, _reason = judge_evidence_sufficient(
+                slots, state.cases, state.chunks
+            )
+            if sufficient and not _needs_deep_agent(slots, question):
+                result = self._build_result(state)
+                with child_trace_scope(
+                    name="deep_prepass_synthesize", as_type="chain",
+                    input={"route": result.route, "deterministic": True},
+                ) as span:
+                    response = self.qa.synthesize(result)
+                    update_observation(span, output={
+                        "llm_used": response.get("llm_used"),
+                    })
+                return self._finalize(response, slots, tracker, runs, "completed")
+
+            # 2) 组装委派任务并调用 Deep Agents 图（plan + 子 Agent 委派）。
+            task_text = _compose_deep_task(question, state)
+            graph_result = self._invoke_deep_graph(task_text)
+            # 3) 从图输出消息提取计划步骤、委派记录与结构化证据。
+            plan_steps, delegation_runs, evidence = _extract_deep_evidence(graph_result)
+            runs.extend(plan_steps)
+            runs.extend(delegation_runs)
+            state.delegation_replies = list(evidence.get("delegation_replies") or [])
+            state.cases = merge_cases(state.cases, evidence.get("cases"))
+            state.chunks = merge_chunks(state.chunks, evidence.get("chunks"))
+            state.images = merge_images(state.images, evidence.get("images"))
+            if evidence.get("counts"):
+                state.counts = _counts_from_dict(evidence["counts"])
+
+            if not state.has_evidence():
+                return self._degrade(
+                    question, filters, top_k, slots, tracker, runs,
+                    "deep_agent_no_evidence",
+                    extra_warning="Deep Agent 未产出可用的结构化证据。",
+                )
+            # 4) 合成：优先采用 Deep Agent 最终回答（需通过证据一致性校验），
+            #    校验失败时回退 qa.synthesize（证据约束重写，不产生材料外事实）。
+            result = self._build_result(state)
+            final_answer = _extract_final_answer(
+                graph_result.get("messages") or []
+            )
+            # 防模型“回声”任务文本：把委派任务原样返回视为未回答，
+            # 走证据约束合成，避免任务文本被当作最终答案。
+            if final_answer and final_answer.strip() == task_text.strip():
+                final_answer = ""
+            with child_trace_scope(
+                name="deep_synthesize", as_type="chain",
+                input={"route": result.route, "answer_length": len(final_answer)},
+            ) as span:
+                if final_answer and verify_answer_against_evidence(final_answer, result):
+                    response = self.qa.synthesize_with_answer(result, final_answer)
+                    update_observation(span, output={
+                        "llm_used": True, "verified": True,
+                        "delegation_replies": result.delegation_replies,
+                    })
+                else:
+                    response = self.qa.synthesize(result)
+                    update_observation(span, output={
+                        "llm_used": response.get("llm_used"),
+                        "verified": False,
+                        "delegation_replies": result.delegation_replies,
+                    })
+            return self._finalize(response, slots, tracker, runs, "completed")
+        except BudgetTermination as exc:
+            return self._degrade(question, filters, top_k, slots, tracker, runs,
+                                 exc.termination_reason)
+        except Exception as exc:
+            # Deep Agent 调用异常（如网络不可用）：回退确定性 Agent 循环，
+            # 保留 PG→Milvus→Object 的离线升级行为，服务不挂。
+            return self._run_agent_loop(question, filters, top_k, slots, fast, tracker)
+
+    def _invoke_deep_graph(self, task_text: str) -> dict[str, Any]:
+        """调用 Deep Agents 图；A 路线开启时挂 Langfuse callback 展开图内 span。
+
+        参数说明：
+            task_text: 委派任务全文（_compose_deep_task 生成）。
+        返回：
+            graph.invoke() 的 {"messages": [...]}。
+        """
+        handler = build_langchain_callback(self.settings)
+        if handler is None:
+            # 未启用 A 路线：保持原有调用方式（LangGraph 自动生成 callback）。
+            return self.deep_agent.invoke(
+                {"messages": [HumanMessage(content=task_text)]}
+            )
+        with a_route_scope():
+            result = self.deep_agent.invoke(
+                {"messages": [HumanMessage(content=task_text)]},
+                config={"callbacks": [handler]},
+            )
+        # 主动冲刷，让 deep 图内的 span 尽快导出可见。
+        flush_langfuse()
+        return result
+
+    def _build_result(self, state: AgentState) -> RetrievalResult:
+        """把证据包组装为可合成的检索结果。"""
+        filters = state.filters.to_dict() if state.filters else {}
+        if not filters and state.slots:
+            filters = {
+                "disasters": state.slots.get("disasters") or [],
+                "regions": state.slots.get("regions") or [],
+                "metrics": [
+                    {"code": code}
+                    for code in (state.slots.get("metric_codes") or [])
+                ],
+                "location_question": bool(state.slots.get("location_question")),
+            }
+        return RetrievalResult(
+            question=state.question,
+            route="agent_loop",
+            filters=filters,
+            cases=state.cases,
+            chunks=state.chunks,
+            images=state.images,
+            warnings=state.warnings,
+            counts=state.counts,
+            delegation_replies=state.delegation_replies,
+        )
+
+    def _degrade(
+        self,
+        question: str,
+        filters: Any | None,
+        top_k: int,
+        slots: dict[str, Any],
+        tracker: BudgetTracker,
+        runs: list[dict[str, Any]],
+        reason: str,
+        extra_warning: str = "",
+    ) -> dict[str, Any]:
+        """预算超限或异常时降级回确定性单轮管线。"""
+        warnings = [f"Agent 循环终止：{reason}"]
+        if extra_warning:
+            warnings.append(extra_warning)
+        try:
+            with child_trace_scope(
+                name="degraded", as_type="chain", input={"reason": reason},
+            ) as span:
+                response = self.qa.answer(question, filters=filters, top_k=top_k)
+                update_observation(span, output={
+                    "llm_used": response.get("llm_used"),
+                })
+        except Exception as exc:
+            response = {
+                "question": question,
+                "answer": "检索与回答服务暂时不可用。",
+                "route": "degraded",
+                "llm_used": False,
+                "llm_status": f"error:{type(exc).__name__}",
+                "filters": {},
+                "reference_cases": [],
+                "cases": [],
+                "chunks": [],
+                "images": [],
+                "citations": [],
+                "warnings": warnings + [str(exc)],
+            }
+        response.setdefault("warnings", []).extend(warnings)
+        return self._finalize(response, slots, tracker, runs, reason)
+
+    def stream_answer(
+        self,
+        question: str,
+        filters: Any | None = None,
+        top_k: int = 10,
+    ) -> Any:
+        """以 SSE 事件流输出 Supervisor 调度结果（兼容原 stream 事件类型）。
+
+        参数说明：
+            question: 用户问题。
+            filters: 可选 QueryFilters，显式覆盖文本推断。
+            top_k: 检索候选数。
+        返回：
+            事件迭代器：retrieval（证据摘要）→ delta（回答增量）→ done（完成）。
+            载荷使用紧凑展示格式：空数组/空字段不输出，done 不重复证据。
+        """
+        response = self.answer(question, filters=filters, top_k=top_k)
+        yield {"type": "retrieval", **_compact_stream_payload(response)}
+        answer = response.get("answer") or ""
+        for part in _split_answer_sentences(answer):
+            if part.strip():
+                yield {"type": "delta", "text": part}
+        yield {"type": "done", **_compact_done_payload(response)}
+
+    def _finalize(
+        self,
+        response: dict[str, Any],
+        slots: dict[str, Any],
+        tracker: BudgetTracker,
+        runs: list[dict[str, Any]],
+        termination_reason: str,
+    ) -> dict[str, Any]:
+        """在标准响应上追加 agent 审计字段。"""
+        response["slots"] = slots
+        response["agent_runs"] = runs
+        response["termination_reason"] = termination_reason
+        response["budget"] = tracker.to_dict()
+        return response
+
+def _compact_stream_payload(response: dict[str, Any]) -> dict[str, Any]:
+    """生成 SSE retrieval 展示载荷：裁剪空数组、空字段与 chunk 原文。
+
+    参数说明：
+        response: answer() 的完整响应字典。
+    返回：
+        仅含前端展示所需字段的字典；cases 的指标空字段与空数组被裁剪，
+        chunks 不携带全文，避免把服务端完整响应原样透传。
+    """
+    payload: dict[str, Any] = {
+        "question": response.get("question"),
+        "route": response.get("route"),
+        "llm_used": response.get("llm_used"),
+        "llm_status": response.get("llm_status"),
+        "filters": response.get("filters"),
+        "slots": response.get("slots"),
+        "citations": response.get("citations") or [],
+        "termination_reason": response.get("termination_reason"),
+        "budget": response.get("budget"),
+    }
+    for key in ("reference_cases", "warnings", "agent_runs"):
+        value = response.get(key)
+        if value:
+            payload[key] = value
+    # 子 Agent 委派回复透传，供前端直接渲染 markdown（可观测性诉求）。
+    delegation_replies = response.get("delegation_replies")
+    if delegation_replies:
+        payload["delegation_replies"] = delegation_replies
+    cases = response.get("cases")
+    if cases:
+        payload["cases"] = [_compact_case(item) for item in cases]
+    images = response.get("images")
+    if images:
+        payload["images"] = [_compact_image(item) for item in images]
+    chunks = response.get("chunks")
+    if chunks:
+        payload["chunks"] = [_compact_chunk(item) for item in chunks]
+    return payload
+
+
+def _compact_done_payload(response: dict[str, Any]) -> dict[str, Any]:
+    """生成 SSE done 收尾载荷：只带状态与最终引用，不重复 cases/images/chunks。
+
+    参数说明：
+        response: answer() 的完整响应字典。
+    返回：
+        收尾事件所需的最小字段集合。
+    """
+    payload: dict[str, Any] = {
+        "question": response.get("question"),
+        "route": response.get("route"),
+        "llm_used": response.get("llm_used"),
+        "llm_status": response.get("llm_status"),
+        "slots": response.get("slots"),
+        "citations": response.get("citations") or [],
+        "termination_reason": response.get("termination_reason"),
+        "budget": response.get("budget"),
+    }
+    for key in ("warnings", "agent_runs"):
+        value = response.get(key)
+        if value:
+            payload[key] = value
+    return payload
+
+
+def _compact_case(case: dict[str, Any]) -> dict[str, Any]:
+    """裁剪个例字典：score 为空不输出，指标/预警空字段不输出。
+
+    参数说明：
+        case: CaseEvidence.to_dict() 生成的个例字典。
+    返回：
+        去掉空值后的紧凑个例字典。
+    """
+    compact: dict[str, Any] = {}
+    for key, value in case.items():
+        if key == "score" and value is None:
+            continue
+        if key == "metrics" and isinstance(value, list):
+            compact[key] = [_compact_metric(item) for item in value]
+        elif key == "warnings" and isinstance(value, list):
+            if value:
+                compact[key] = value
+        elif value is not None:
+            compact[key] = value
+    return compact
+
+
+def _compact_metric(metric: dict[str, Any]) -> dict[str, Any]:
+    """裁剪指标字典：值为空（None/空串）的辅助字段不输出。
+
+    参数说明：
+        metric: MetricEvidence.to_dict() 生成的指标字典。
+    返回：
+        只保留非空字段的指标字典。
+    """
+    return {
+        key: value
+        for key, value in metric.items()
+        if value is not None and value != ""
+    }
+
+
+def _compact_chunk(chunk: dict[str, Any]) -> dict[str, Any]:
+    """裁剪文本证据：SSE 展示不携带全文，仅保留定位信息。
+
+    参数说明：
+        chunk: ChunkEvidence.to_dict() 生成的文本证据字典。
+    返回：
+        去掉 text 全文后的紧凑字典（title/score/seq 等定位字段保留）。
+    """
+    return {
+        key: value
+        for key, value in chunk.items()
+        if key != "text" and value is not None
+    }
+
+
+def _compact_image(image: dict[str, Any]) -> dict[str, Any]:
+    """裁剪图件字典：空字段不输出（url 等关键字段保留）。
+
+    参数说明：
+        image: ImageEvidence.to_dict() 生成的图件字典。
+    返回：
+        去掉空值后的紧凑图件字典。
+    """
+    return {
+        key: value
+        for key, value in image.items()
+        if value is not None and value != ""
+    }
+
+
+def _split_answer_sentences(text: str) -> list[str]:
+    """把回答文本按中文句读切分为流式增量。
+
+    参数说明：
+        text: 模型回答全文。
+    返回：
+        按句号/问号/感叹号/换行切分的片段列表（分隔符保留在前段）。
+    """
+    if not text:
+        return []
+    tokens = re.split(r"([。！？\n])", text)
+    parts: list[str] = []
+    buffer = ""
+    for token in tokens:
+        buffer += token
+        if token in "。！？\n" and buffer.strip():
+            parts.append(buffer)
+            buffer = ""
+    if buffer.strip():
+        parts.append(buffer)
+    return parts
+
+def _counts_from_dict(data: dict[str, Any]) -> CountEvidence:
+    """把 PG 子 Agent 返回的 counts 字典转换为冻结证据模型。
+
+    参数说明：
+        data: {"total", "case_ids", "groups": [{"key","count","dimension"}]}。
+    返回：
+        CountEvidence；total 非法时按 0 处理。
+    """
+    groups = [
+        CountGroup(
+            key=str(item.get("key") or ""),
+            count=int(item.get("count") or 0),
+            dimension=str(item.get("dimension") or ""),
+        )
+        for item in (data.get("groups") or [])
+    ]
+    return CountEvidence(
+        total=int(data.get("total") or 0),
+        case_ids=[str(item) for item in (data.get("case_ids") or []) if item],
+        groups=groups,
+    )
+
+
+# --------------------------------------------------------------------------
+# Deep Agents 生产路径辅助函数
+# --------------------------------------------------------------------------
+
+_DEEP_AGENT_TERMS = (
+    "实况", "详情", "具体", "怎么个", "为什么", "原因", "对比", "比较",
+    "差异", "分析", "总结", "不同", "差别", "区别", "不同点",
+)
+
+
+def _needs_deep_agent(slots: dict[str, Any], question: str) -> bool:
+    """判断问题是否需要 Deep Agent 深度编排（plan + 子 Agent 委派）。
+
+    参数说明：
+        slots: 意图槽位。
+        question: 用户原始问题。
+    返回：
+        含地点问句或需要多步推理/详情时返回 True；纯结构化计数返回 False。
+    """
+    if slots.get("location_question"):
+        return True
+    # 比较/多目标问题必须拆多个子任务（1月计数、7月计数、比较），强制深度编排。
+    if slots.get("multi_target"):
+        return True
+    return any(term in question for term in _DEEP_AGENT_TERMS)
+
+
+def _compose_comparison_hint(slots: dict[str, Any]) -> str:
+    """生成比较/多目标任务的第二目标提示文本。
+
+    参数说明：
+        slots: 意图槽位（含 multi_target 与 comparison_* 字段）。
+    返回：
+        提示文本；非多目标问题返回空串。
+    """
+    if not slots.get("multi_target"):
+        return ""
+    start = slots.get("comparison_start_date")
+    end = slots.get("comparison_end_date")
+    start_md = slots.get("comparison_start_month_day")
+    end_md = slots.get("comparison_end_month_day")
+    if start and end:
+        window = f"{start} ~ {end}"
+    elif start_md and end_md:
+        window = (
+            f"{start_md // 100}月{start_md % 100}日 ~ "
+            f"{end_md // 100}月{end_md % 100}日"
+        )
+    else:
+        window = "未明确（请结合问题自行拆解目标时间窗）"
+    return (
+        "这是一个多目标比较问题，必须拆成多个子任务分别统计/检索后再对比。"
+        f"另一个目标时间窗：{window}。"
+        "请先用 write_todos 规划子任务（如 1月计数、7月计数、比较），"
+        "再按需委派 pg_agent/milvus_agent。"
+    )
+
+
+def _compose_deep_task(question: str, state: AgentState) -> str:
+    """组装 Deep Agents 委派任务：问题 + 确定性预检摘要 + 个例白名单。
+
+    参数说明：
+        question: 用户原始问题。
+        state: 预检后的证据包（counts/cases 已由 PG 确定性填充）。
+    返回：
+        交给主 Agent 的完整任务文本。
+    """
+    lines = [f"用户问题：{question}", ""]
+    hint = _compose_comparison_hint(state.slots)
+    if hint:
+        lines.append(hint)
+        lines.append("")
+    if state.counts:
+        lines.append(f"确定性预检：共命中 {state.counts.total} 个灾害个例。")
+        if state.counts.groups:
+            group_text = "；".join(
+                f"{item.key} {item.count}次" for item in state.counts.groups[:10]
+            )
+            lines.append(f"分组统计：{group_text}")
+    if state.cases:
+        lines.append("已定位个例：")
+        for case in state.cases[:10]:
+            date_range = (
+                f"（{case.start_date}~{case.end_date or ''}）"
+                if case.start_date else ""
+            )
+            lines.append(f"- {case.title}{date_range}")
+    case_ids = [case.case_id for case in state.cases[:50]]
+    if not case_ids and state.counts:
+        case_ids = list(state.counts.case_ids[:50])
+    if case_ids:
+        lines.append(f"个例白名单 case_ids：{','.join(case_ids)}")
+        lines.append("需要原文站点级细节时，请把上述 case_ids 白名单传给 milvus_search_chunks。")
+    lines.append("")
+    lines.append("请继续完成回答：按需委派 pg_agent/milvus_agent/object_agent，最终给出完整结论。")
+    return "\n".join(lines)
+
+
+# 委派回复文本上限：超长按段落中间截断（保留头尾）。
+# 说明：早期实现只保留开头，会把长回复尾部（如 7 月第 6 次过程的 46.8℃）丢掉，
+#      导致模型引用该数值时证据校验失败；改为保留头尾后，两端关键数值均保留。
+_DELEGATE_REPLY_MAX_CHARS = 6000
+
+
+def _delegate_reply_title(agent: str, task: str) -> str:
+    """构造委派回复证据块标题，尽量带上目标月份便于区分。"""
+    match = re.search(r"(20\d{2})?\s*年?(\d{1,2})月", task or "")
+    if match:
+        year = match.group(1) or ""
+        month = match.group(2)
+        if year:
+            return f"子Agent回复：{agent}（{year}年{month}月）"
+        return f"子Agent回复：{agent}（{month}月）"
+    return f"子Agent回复：{agent}"
+
+
+def _clip_delegate_reply(reply: str, max_chars: int = _DELEGATE_REPLY_MAX_CHARS) -> str:
+    """超长委派回复中间截断，保留开头统计与尾部极端数值；普通长度原样保留。"""
+    if len(reply) <= max_chars:
+        return reply
+    head_budget = max_chars * 2 // 3
+    tail_budget = max_chars - head_budget
+    head = reply[:head_budget]
+    tail = reply[-tail_budget:]
+    # 尽量在段落边界截断，避免切断句子。
+    head_cut = head.rfind("\n\n")
+    if head_cut > 0:
+        head = head[:head_cut]
+    tail_cut = tail.find("\n\n")
+    if tail_cut != -1:
+        tail = tail[tail_cut + 2:]
+    return head.rstrip() + "\n……（委派回复中间部分已截断）……\n" + tail.lstrip()
+
+
+def _extract_deep_evidence(
+    graph_result: dict[str, Any],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+    """从 Deep Agents 图输出消息提取计划、委派记录、委派回复与结构化证据。
+
+    参数说明：
+        graph_result: graph.invoke() 返回的 {"messages": [...]}。
+    返回：
+        (plan_steps, delegation_runs, evidence)：
+        plan_steps: write_todos 计划调用记录；
+        delegation_runs: task 子 Agent 委派记录；
+        evidence: {"cases"/"chunks"/"images"/"counts"/"delegation_replies"} 结构化证据。
+    """
+    plan_steps: list[dict[str, Any]] = []
+    delegation_runs: list[dict[str, Any]] = []
+    evidence: dict[str, Any] = {
+        "cases": [], "chunks": [], "images": [], "counts": None,
+        "delegation_replies": [],
+    }
+    # task 工具调用 id -> {"agent", "task"}，用于把 ToolMessage 关联到委派调用。
+    task_calls: dict[str, dict[str, Any]] = {}
+    delegate_seq = 0
+    for message in graph_result.get("messages") or []:
+        for tool_call in (getattr(message, "tool_calls", None) or []):
+            name = str(tool_call.get("name") or "")
+            args = tool_call.get("args") or {}
+            if name == "write_todos":
+                plan_steps.append({
+                    "type": "plan", "tool": "write_todos", "todos": args,
+                })
+            elif name == "task":
+                agent = str(args.get("subagent_type") or args.get("agent") or "")
+                task = str(args.get("description") or args.get("task") or "")
+                delegation_runs.append({
+                    "type": "delegate", "tool": "task",
+                    "agent": agent,
+                    "task": task,
+                })
+                call_id = tool_call.get("id")
+                if call_id:
+                    task_calls[str(call_id)] = {"agent": agent, "task": task}
+        # 委派回复识别：deepagents 的 TaskMessage 内容是子 Agent 最后一条文本回复，
+        # 而非内部工具 JSON；把它并入证据集（方案 A），让校验与合成可见委派产出。
+        task_info = None
+        call_id = getattr(message, "tool_call_id", None)
+        if call_id:
+            task_info = task_calls.get(str(call_id))
+        if isinstance(message, ToolMessage) and task_info:
+            reply = str(getattr(message, "content", "") or "").strip()
+            task = task_info["task"]
+            # 防回声：回复文本 == 委派任务文本视为未回复，不回流证据。
+            if reply and reply != task.strip():
+                evidence["delegation_replies"].append({
+                    "agent": task_info["agent"],
+                    "task": task,
+                    "reply": reply,
+                })
+                # 纯文本回复并入 chunks（chunk_type=delegate_reply）；
+                # JSON 证据仍走既有结构化路径，避免重复计一次。
+                if _parse_tool_json(reply) is None:
+                    delegate_seq += 1
+                    evidence["chunks"].append({
+                        "chunk_id": f"delegate:{task_info['agent']}:{delegate_seq}",
+                        "case_id": "",
+                        "case_code": "",
+                        "chunk_type": "delegate_reply",
+                        "title": _delegate_reply_title(task_info["agent"], task),
+                        "text": _clip_delegate_reply(reply),
+                        "score": 1.0,
+                        "seq": 0,
+                    })
+        payload = _parse_tool_json(getattr(message, "content", ""))
+        if not payload:
+            continue
+        if payload.get("cases"):
+            evidence["cases"].extend(payload["cases"])
+        if payload.get("chunks"):
+            evidence["chunks"].extend(payload["chunks"])
+        if payload.get("images"):
+            evidence["images"].extend(payload["images"])
+        if "total" in payload or "groups" in payload:
+            evidence["counts"] = payload
+    return plan_steps, delegation_runs, evidence
+
+
+def _parse_tool_json(content: Any) -> dict[str, Any] | None:
+    """把工具结果消息内容解析为 JSON 字典；非 JSON 内容返回 None。
+
+    参数说明：
+        content: langchain 消息内容（工具结果通常为 JSON 字符串）。
+    返回：
+        解析后的字典；无法解析或不是字典时返回 None。
+    """
+    if not isinstance(content, str) or not content.strip():
+        return None
+    text = content.lstrip()
+    if not (text.startswith("{") or text.startswith("[")):
+        return None
+    try:
+        parsed = json.loads(content)
+    except (TypeError, ValueError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _extract_final_answer(messages: list[Any]) -> str:
+    """从图输出消息中取最后一条无工具调用的模型回答。
+
+    参数说明：
+        messages: graph.invoke() 返回的消息列表。
+    返回：
+        Deep Agent 的最终回答文本；未找到时返回空串。
+    """
+    for message in reversed(messages):
+        if (
+            isinstance(message, AIMessage)
+            and message.content
+            and not getattr(message, "tool_calls", None)
+        ):
+            return str(message.content)
+    return ""
+

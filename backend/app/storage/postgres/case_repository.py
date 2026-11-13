@@ -95,6 +95,7 @@ def insert_parsed_case(settings: Settings, parsed_case: ParsedCase) -> dict:
                     ),
                 )
             for metric in parsed_case.metrics:
+                occurred_on = _backfill_year(metric.occurred_on, case.year)
                 metric_id = _lookup_id(
                     cursor, "metric_definition", "metric_id", "code", metric.metric_code
                 )
@@ -119,7 +120,7 @@ def insert_parsed_case(settings: Settings, parsed_case: ParsedCase) -> dict:
                         metric.threshold,
                         metric.stat_count,
                         _clip(metric.location, 64),
-                        metric.occurred_on,
+                        occurred_on,
                         _clip(metric.stat_scope, 32),
                         metric.source_text,
                     ),
@@ -212,3 +213,21 @@ def _lookup_region(cursor, alias: str) -> int | None:
 def _clip(value: str | None, limit: int) -> str | None:
     """截断数据库定长字段，避免超长输入中断整批构建。"""
     return value[:limit] if value else value
+
+def _backfill_year(value, year):
+    """把指标日期年份回填为个例年份，避免 LLM 默认年份（如 2023）与个例不一致。
+
+    参数说明：
+        value: 指标 occurred_on 日期。
+        year: 个例年份（case_record.year）。
+    返回：
+        回填后的日期；value 为空或年份一致或替换失败时原样返回。
+    """
+    if value is None or not year:
+        return value
+    if value.year == year:
+        return value
+    try:
+        return value.replace(year=year)
+    except ValueError:
+        return value
