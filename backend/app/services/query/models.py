@@ -329,6 +329,9 @@ class RetrievalResult:
     warnings: list[str] = field(default_factory=list)
     counts: CountEvidence | None = None
     delegation_replies: list[dict[str, Any]] = field(default_factory=list)
+    matched_cases: list[dict[str, Any]] = field(default_factory=list)
+    forecast_summary: dict[str, Any] = field(default_factory=dict)
+    forecast_tips: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def has_evidence(self) -> bool:
@@ -348,4 +351,7 @@ class RetrievalResult:
             "warnings": list(self.warnings),
             "counts": self.counts.to_dict() if self.counts else None,
             "delegation_replies": list(self.delegation_replies),
+            "matched_cases": list(self.matched_cases),
+            "forecast_summary": dict(self.forecast_summary),
+            "forecast_tips": list(self.forecast_tips),
         }

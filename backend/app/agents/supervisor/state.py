@@ -38,6 +38,9 @@ class AgentState:
     counts: CountEvidence | None = None
     agent_runs: list[dict[str, Any]] = field(default_factory=list)
     delegation_replies: list[dict[str, Any]] = field(default_factory=list)
+    matched_cases: list[dict[str, Any]] = field(default_factory=list)
+    forecast_summary: dict[str, Any] = field(default_factory=dict)
+    forecast_tips: list[dict[str, Any]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     evidence_sufficient: bool = False
     termination_reason: str = "completed"
@@ -56,6 +59,9 @@ class AgentState:
             "counts": self.counts.to_dict() if self.counts else None,
             "agent_runs": list(self.agent_runs),
             "delegation_replies": list(self.delegation_replies),
+            "matched_cases": list(self.matched_cases),
+            "forecast_summary": dict(self.forecast_summary),
+            "forecast_tips": list(self.forecast_tips),
             "warnings": list(self.warnings),
             "evidence_sufficient": self.evidence_sufficient,
             "termination_reason": self.termination_reason,

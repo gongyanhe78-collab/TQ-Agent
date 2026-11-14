@@ -166,7 +166,7 @@ class SupervisorAgent:
             )
             # 含比较语义（multi_target）或存在未覆盖时间目标时，即使预检命中
             # 也不短路，交给主 Agent 用 write_todos 拆成多个子任务再对比。
-            if sufficient and not slots.get("multi_target"):
+            if sufficient and not _needs_deep_agent(slots, question):
                 with child_trace_scope(
                     name="fast_path", as_type="chain",
                     input={"route": fast.route,
@@ -195,15 +195,19 @@ class SupervisorAgent:
         slots: dict[str, Any],
         fast: RetrievalResult | None,
         tracker: BudgetTracker,
+        extra_warning: str = "",
     ) -> dict[str, Any]:
         """执行受预算约束的 ReAct 循环并合成回答。"""
+        warnings = list(fast.warnings) if fast else []
+        if extra_warning:
+            warnings.append(extra_warning)
         state = AgentState(
             request_id=current_request_id(),
             question=question,
             filters=filters,
             top_k=top_k,
             slots=slots,
-            warnings=list(fast.warnings) if fast else [],
+            warnings=warnings,
         )
         if fast:
             state.cases = list(fast.cases)
@@ -395,6 +399,9 @@ class SupervisorAgent:
             state.cases = merge_cases(state.cases, evidence.get("cases"))
             state.chunks = merge_chunks(state.chunks, evidence.get("chunks"))
             state.images = merge_images(state.images, evidence.get("images"))
+            state.matched_cases = list(evidence.get("matched_cases") or [])
+            state.forecast_summary = dict(evidence.get("forecast_summary") or {})
+            state.forecast_tips = list(evidence.get("forecast_tips") or [])
             if evidence.get("counts"):
                 state.counts = _counts_from_dict(evidence["counts"])
 
@@ -418,7 +425,13 @@ class SupervisorAgent:
                 name="deep_synthesize", as_type="chain",
                 input={"route": result.route, "answer_length": len(final_answer)},
             ) as span:
-                if final_answer and verify_answer_against_evidence(final_answer, result):
+                # B-1：相似个例路由为参考分析型回答（含匹配分数/相似度百分比），
+                # 跳过带单位数值断言，避免“相似度 85%”被当作证据数值误杀；
+                # 普通路由保持严格校验。
+                check_numbers = slots.get("route") != "similar_cases"
+                if final_answer and verify_answer_against_evidence(
+                    final_answer, result, check_numbers=check_numbers,
+                ):
                     response = self.qa.synthesize_with_answer(result, final_answer)
                     update_observation(span, output={
                         "llm_used": True, "verified": True,
@@ -437,8 +450,12 @@ class SupervisorAgent:
                                  exc.termination_reason)
         except Exception as exc:
             # Deep Agent 调用异常（如网络不可用）：回退确定性 Agent 循环，
-            # 保留 PG→Milvus→Object 的离线升级行为，服务不挂。
-            return self._run_agent_loop(question, filters, top_k, slots, fast, tracker)
+            # 保留 PG→Milvus→Object 的离线升级行为，服务不挂；
+            # 同时把预检/图调用失败原因透传为 warning，避免用户只见 internal_error。
+            return self._run_agent_loop(
+                question, filters, top_k, slots, fast, tracker,
+                extra_warning=f"Deep 预检/图调用异常：{type(exc).__name__}: {exc}",
+            )
 
     def _invoke_deep_graph(self, task_text: str) -> dict[str, Any]:
         """调用 Deep Agents 图；A 路线开启时挂 Langfuse callback 展开图内 span。
@@ -486,6 +503,9 @@ class SupervisorAgent:
             warnings=state.warnings,
             counts=state.counts,
             delegation_replies=state.delegation_replies,
+            matched_cases=list(state.matched_cases),
+            forecast_summary=dict(state.forecast_summary),
+            forecast_tips=list(state.forecast_tips),
         )
 
     def _degrade(
@@ -596,6 +616,16 @@ def _compact_stream_payload(response: dict[str, Any]) -> dict[str, Any]:
     delegation_replies = response.get("delegation_replies")
     if delegation_replies:
         payload["delegation_replies"] = delegation_replies
+    # 相似个例匹配结果透传（top3 + 预报提示），供前端展示。
+    matched_cases = response.get("matched_cases")
+    if matched_cases:
+        payload["matched_cases"] = matched_cases
+    forecast_summary = response.get("forecast_summary")
+    if forecast_summary:
+        payload["forecast_summary"] = forecast_summary
+    forecast_tips = response.get("forecast_tips")
+    if forecast_tips:
+        payload["forecast_tips"] = forecast_tips
     cases = response.get("cases")
     if cases:
         payload["cases"] = [_compact_case(item) for item in cases]
@@ -626,10 +656,13 @@ def _compact_done_payload(response: dict[str, Any]) -> dict[str, Any]:
         "termination_reason": response.get("termination_reason"),
         "budget": response.get("budget"),
     }
-    for key in ("warnings", "agent_runs"):
+    for key in ("warnings", "agent_runs", "matched_cases", "forecast_tips"):
         value = response.get(key)
         if value:
             payload[key] = value
+    forecast_summary = response.get("forecast_summary")
+    if forecast_summary:
+        payload["forecast_summary"] = forecast_summary
     return payload
 
 
@@ -764,6 +797,9 @@ def _needs_deep_agent(slots: dict[str, Any], question: str) -> bool:
     返回：
         含地点问句或需要多步推理/详情时返回 True；纯结构化计数返回 False。
     """
+    # 相似个例匹配类问题必须走 Deep 编排，由主 Agent 委派 smart_case_match_agent。
+    if slots.get("route") == "similar_cases":
+        return True
     if slots.get("location_question"):
         return True
     # 比较/多目标问题必须拆多个子任务（1月计数、7月计数、比较），强制深度编排。
@@ -803,6 +839,23 @@ def _compose_comparison_hint(slots: dict[str, Any]) -> str:
     )
 
 
+def _compose_similar_case_hint(slots: dict[str, Any]) -> str:
+    """相似个例类任务：明确要求主 Agent 委派 smart_case_match_agent。
+
+    参数说明：
+        slots: 意图槽位（含 route）。
+    返回：
+        委派提示文本；非相似个例路由返回空串。
+    """
+    if slots.get("route") != "similar_cases":
+        return ""
+    return (
+        "这是一个相似个例匹配任务：请用 write_todos 规划后，"
+        "委派 smart_case_match_agent 去历史个例库匹配相似过程并做参考分析，"
+        "不要用 pg_find_cases 自行罗列个例。"
+    )
+
+
 def _compose_deep_task(question: str, state: AgentState) -> str:
     """组装 Deep Agents 委派任务：问题 + 确定性预检摘要 + 个例白名单。
 
@@ -816,6 +869,10 @@ def _compose_deep_task(question: str, state: AgentState) -> str:
     hint = _compose_comparison_hint(state.slots)
     if hint:
         lines.append(hint)
+        lines.append("")
+    similar_hint = _compose_similar_case_hint(state.slots)
+    if similar_hint:
+        lines.append(similar_hint)
         lines.append("")
     if state.counts:
         lines.append(f"确定性预检：共命中 {state.counts.total} 个灾害个例。")
@@ -897,6 +954,7 @@ def _extract_deep_evidence(
     evidence: dict[str, Any] = {
         "cases": [], "chunks": [], "images": [], "counts": None,
         "delegation_replies": [],
+        "matched_cases": [], "forecast_summary": {}, "forecast_tips": [],
     }
     # task 工具调用 id -> {"agent", "task"}，用于把 ToolMessage 关联到委派调用。
     task_calls: dict[str, dict[str, Any]] = {}
@@ -959,6 +1017,12 @@ def _extract_deep_evidence(
             evidence["chunks"].extend(payload["chunks"])
         if payload.get("images"):
             evidence["images"].extend(payload["images"])
+        if payload.get("matched_cases"):
+            evidence["matched_cases"].extend(payload["matched_cases"])
+        if payload.get("forecast_summary"):
+            evidence["forecast_summary"] = payload["forecast_summary"]
+        if payload.get("forecast_tips"):
+            evidence["forecast_tips"].extend(payload["forecast_tips"])
         if "total" in payload or "groups" in payload:
             evidence["counts"] = payload
     return plan_steps, delegation_runs, evidence

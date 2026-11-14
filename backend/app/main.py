@@ -10,6 +10,7 @@ from typing import AsyncIterator
 from fastapi import FastAPI, Request, Response
 
 from app.api.routes.query import router as query_router
+from app.agents.smart_case_match.router import router as smart_case_match_router
 from app.core.config import Settings
 from app.core.langfuse import get_langfuse, set_request_id
 from app.services.container import build_container
@@ -37,6 +38,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     app.include_router(query_router)
+    app.include_router(smart_case_match_router)
 
     @app.middleware("http")
     async def trace_middleware(

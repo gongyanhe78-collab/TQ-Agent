@@ -20,13 +20,17 @@ from app.agents.tools.schemas import (
     TOOL_DESCRIPTIONS,
 )
 from app.core.config import Settings
+from app.agents.smart_case_match.agent import SmartCaseMatchAgent
+from app.agents.smart_case_match.agent_card import SMART_CASE_MATCH_AGENT_CARD
+from app.agents.smart_case_match.infrastructure.data_store import PgMilvusDataStore
+from app.agents.smart_case_match.schemas import SmartCaseMatchRequest
 from app.services.model_client.embedding import DashScopeEmbeddingClient
 from app.services.model_client.rerank import DashScopeRerankClient
 from app.services.vector.hybrid import MilvusHybridRetriever
 
 # 运行期子 Agent 工具白名单：只读，绝不含写操作。
 ALLOWED_TOOL_NAMES: frozenset[str] = frozenset(
-    {"pg_find_cases", "pg_count_cases", "milvus_search_chunks", "object_lookup_images"}
+    {"pg_find_cases", "pg_count_cases", "milvus_search_chunks", "object_lookup_images", "smart_case_match_search"}
 )
 
 
@@ -133,11 +137,59 @@ def build_runtime_tools(
         )
         return object_lookup_impl(settings, params)
 
+    @tool(args_schema=SmartCaseMatchRequest)
+    def smart_case_match_search(
+        process_name: str = "",
+        start_date: str = "",
+        end_date: str = "",
+        date: str = "",
+        disaster_types: list[str] | None = None,
+        affected_areas: list[str] | None = None,
+        observation_description: str = "",
+        circulation_description: str = "",
+        intensity_description: str = "",
+        metric_descriptions: dict | None = None,
+        raw_query: str = "",
+        progress_id: str = "",
+        diversity_mode: str = "moderate",
+        include_images: bool = True,
+        previous_results: dict | None = None,
+        follow_up: str = "",
+    ) -> dict[str, Any]:
+        """按新灾害过程匹配历史相似个例（固定返回 top3），可携带 previous_results/follow_up 追问。"""
+        request = SmartCaseMatchRequest(
+            process_name=process_name,
+            start_date=start_date,
+            end_date=end_date,
+            date=date,
+            disaster_types=disaster_types or [],
+            affected_areas=affected_areas or [],
+            observation_description=observation_description,
+            circulation_description=circulation_description,
+            intensity_description=intensity_description,
+            metric_descriptions=metric_descriptions or {},
+            raw_query=raw_query,
+            progress_id=progress_id,
+            diversity_mode=diversity_mode,
+            include_images=include_images,
+            previous_results=previous_results,
+            follow_up=follow_up,
+        )
+        store = PgMilvusDataStore(settings, retriever, embedding_client)
+        agent = SmartCaseMatchAgent(
+            settings,
+            store=store,
+            embedding_client=embedding_client,
+            rerank_client=reranker,
+        )
+        return agent.run(request).model_dump()
+
     pg_find_cases.description = TOOL_DESCRIPTIONS["pg_find_cases"]
     pg_count_cases.description = TOOL_DESCRIPTIONS["pg_count_cases"]
     milvus_search_chunks.description = TOOL_DESCRIPTIONS["milvus_search_chunks"]
     object_lookup_images.description = TOOL_DESCRIPTIONS["object_lookup_images"]
-    return [pg_find_cases, pg_count_cases, milvus_search_chunks, object_lookup_images]
+    smart_case_match_search.description = SMART_CASE_MATCH_AGENT_CARD.description
+    return [pg_find_cases, pg_count_cases, milvus_search_chunks, object_lookup_images, smart_case_match_search]
 
 
 def build_subagent_specs(
@@ -189,6 +241,20 @@ def build_subagent_specs(
             "mode": "isolated",
         },
         {
+            "name": "smart_case_match_agent",
+            "description": SMART_CASE_MATCH_AGENT_CARD.description,
+            "system_prompt": (
+                "你是相似个例匹配子 Agent。只能使用 smart_case_match_search 工具。"
+                "用户问“像历史上的哪次/有没有类似过程/相似个例参考/怎么做预报”时调用；"
+                "统计/计数类问题（如“几次/多少”）不调用。"
+                "多轮追问时：条件变化（新的灾种/区域/日期）就带上新条件重新调用；"
+                "只问“为什么选第几个/解释一下”时携带 previous_results 与 follow_up，"
+                "不重跑全管线。"
+            ),
+            "tools": [by_name["smart_case_match_search"]],
+            "mode": "isolated",
+        },
+        {
             "name": "object_agent",
             "description": (
                 "图件装配子 Agent：负责按个例与灾种读取图件元数据并生成访问 URL"
@@ -217,6 +283,7 @@ _PRODUCTION_SYSTEM_PROMPT = """你是山西省气象灾害个例智能问答系�
   - pg_agent：PostgreSQL 结构化检索与计数。
   - milvus_agent：原文混合检索（站点级细节、数值出处）。
   - object_agent：图件装配。
+  - smart_case_match_agent：相似个例匹配（像历史上哪次/有没有类似过程/相似个例参考时委派；统计计数不委派）。
 - write_todos：多步任务先写计划，每完成一步立即标记 completed。
 
 ## 执行规则
@@ -269,9 +336,12 @@ def build_production_agent(
         reranker=reranker,
     )
     subagents = build_subagent_specs(settings, runtime_tools)
+    # 主 Agent 直接工具不暴露 smart_case_match_search（只作为子 Agent 白名单工具），
+    # 避免相似个例匹配这类长管线被主 Agent 当成普通工具直接调用而绕过子 Agent 上下文。
+    main_tools = [item for item in runtime_tools if item.name != "smart_case_match_search"]
     return create_deep_agent(
         model=chat_model,
-        tools=runtime_tools,
+        tools=main_tools,
         middleware=[TodoListMiddleware()],
         subagents=subagents,
         system_prompt=_PRODUCTION_SYSTEM_PROMPT,

@@ -34,12 +34,19 @@ _TOTAL_COUNT_PATTERN = re.compile(
 )
 
 
-def verify_answer_against_evidence(answer: str, result: RetrievalResult) -> bool:
+def verify_answer_against_evidence(
+    answer: str,
+    result: RetrievalResult,
+    check_numbers: bool = True,
+) -> bool:
     """内容级校验回答与检索证据的一致性（总量与数值）。
 
     参数说明：
         answer: 模型生成的回答文本。
         result: 本次检索证据。
+        check_numbers: 是否校验带单位数值。相似个例类回答是参考分析型
+            （含匹配分数/相似度百分比等），数值全等断言会误杀，可跳过；
+            普通统计/实况类回答保持严格校验。
     返回：
         True 表示回答与证据一致；False 表示存在冲突，应重试或本地兜底。
     """
@@ -56,10 +63,13 @@ def verify_answer_against_evidence(answer: str, result: RetrievalResult) -> bool
             if any(count not in supported for count in total_counts):
                 return False
     # 2. 数字断言：带单位的数值必须能在指标值/区间中找到。
-    measured = _measured_numbers(answer)
-    supported = _supported_metric_numbers(result)
-    if any(number not in supported for number in measured):
-        return False
+    #    相似个例类回答（check_numbers=False）跳过，避免“相似度 85%”这类
+    #    分数被当作证据数值误杀。
+    if check_numbers:
+        measured = _measured_numbers(answer)
+        supported = _supported_metric_numbers(result)
+        if any(number not in supported for number in measured):
+            return False
     return True
 
 
@@ -363,6 +373,9 @@ class QuestionAnswerAgent:
             "warnings": list(result.warnings),
             "counts": result.counts.to_dict() if result.counts else None,
             "delegation_replies": list(result.delegation_replies),
+            "matched_cases": list(result.matched_cases),
+            "forecast_summary": dict(result.forecast_summary),
+            "forecast_tips": list(result.forecast_tips),
         }
 
     def _no_evidence_response(self, result: RetrievalResult) -> dict[str, Any]:

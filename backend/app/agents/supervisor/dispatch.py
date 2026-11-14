@@ -40,7 +40,7 @@ def dispatch_pg(
         instruction=question,
         context={
             "question": question,
-            "filters": filters.to_dict() if filters else None,
+            "filters": _filters_to_payload(filters),
             "slots": slots,
             "count": count_mode,
             "group_by": list(slots.get("group_by") or []) if count_mode else [],
@@ -125,6 +125,23 @@ def slots_from_intent(intent: Any) -> dict[str, Any]:
         "comparison_start_month_day": comparison.start_month_day if comparison else None,
         "comparison_end_month_day": comparison.end_month_day if comparison else None,
     }
+
+def _filters_to_payload(
+    filters: QueryFilters | dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """把 QueryFilters 或 dict 统一转为 pg_agent 期望的 dict 载荷。
+
+    参数说明：
+        filters: QueryFilters 或 QueryFilters.to_dict() 产物（dict），或 None。
+    返回：
+        dict 形态的过滤条件；None 原样返回。
+    """
+    if filters is None:
+        return None
+    if isinstance(filters, QueryFilters):
+        return filters.to_dict()
+    return dict(filters)
+
 
 def _count_filters(slots: dict[str, Any]) -> QueryFilters:
     """从意图槽位重建计数用结构化条件（含月日窗，避免快速路径被跳过时空条件）。

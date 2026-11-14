@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import json
 import unittest
 from datetime import date
 from unittest.mock import MagicMock
 
+from langchain_core.messages import AIMessage, ToolMessage
+
 from app.agents.supervisor import AgentBudget, SupervisorAgent
 from app.agents.protocol import ResultMessage, SubAgentStatus
 from app.core.config import Settings
-from app.services.query.models import CaseEvidence, MetricEvidence, RetrievalResult
+from app.services.query.models import CaseEvidence, MetricEvidence, QueryFilters, RetrievalResult
 
 
 def _settings() -> Settings:
@@ -40,11 +43,15 @@ def _case(location: str = "") -> CaseEvidence:
 
 
 def _fake_result(cases, chunks=None) -> RetrievalResult:
-    """构造检索结果。"""
+    """构造检索结果。
+
+    注意：filters 使用 QueryFilters().to_dict() 的真实形态（恒为非空 dict），
+    避免空 dict（falsy）掩盖 dispatch_pg 对 filters 类型的误用。
+    """
     return RetrievalResult(
         question="q",
         route="structured_cases",
-        filters={},
+        filters=QueryFilters().to_dict(),
         cases=cases,
         chunks=chunks or [],
         warnings=[],
@@ -73,7 +80,14 @@ class _FakeQa:
             "citations": [],
             "warnings": list(result.warnings),
             "counts": result.counts.to_dict() if result.counts else None,
+            "matched_cases": list(result.matched_cases),
+            "forecast_summary": dict(result.forecast_summary),
+            "forecast_tips": list(result.forecast_tips),
         }
+
+    def synthesize_with_answer(self, result: RetrievalResult, answer: str) -> dict:
+        self.last_result = result
+        return self.synthesize(result) | {"answer": answer, "llm_used": True}
 
     def answer(self, question, filters=None, top_k=10) -> dict:
         return self.synthesize(_fake_result([_case("介休樊王")]))
@@ -108,13 +122,108 @@ class TestSupervisorAgent(unittest.TestCase):
         return supervisor, qa
 
     def test_fast_path_sufficient_no_agent_loop(self) -> None:
-        """站点级地点问句证据充分时直接合成，不进入 agent 循环。"""
+        """指标问句证据充分时直接合成，不进入 agent 循环（普通检索问答仍走 fast_path）。
+
+        说明：C1 统一短路判据为 _needs_deep_agent 后，地点问句（location_question）
+        不再 fast_path 短路，这里改用非地点、非深度触发词的指标问句验证 fast_path 本身。
+        """
         supervisor, _qa = self._build(_fake_result([_case("介休樊王")]))
-        response = supervisor.answer("2025年7月28日山西哪个站温度最高")
+        response = supervisor.answer("2025年7月28日山西最高气温是多少")
         self.assertEqual(response["termination_reason"], "completed")
         self.assertEqual(response["agent_runs"], [])
-        location = response["cases"][0]["metrics"][0]["location"]
-        self.assertEqual(location, "介休樊王")
+        value = response["cases"][0]["metrics"][0]["value"]
+        self.assertEqual(value, 42.2)
+
+    def test_similar_cases_question_skips_fast_path(self) -> None:
+        """相似个例路由：预检证据充分也不走 fast_path，应进入 Deep Agent 图并委派。"""
+        retrieval = MagicMock()
+        retrieval.retrieve.return_value = _fake_result([_case("介休樊王")])
+        qa = _FakeQa()
+        pg_agent = MagicMock()
+        milvus_agent = MagicMock()
+        object_agent = MagicMock()
+        object_agent.run.return_value = ResultMessage(
+            task_id="t", agent_id="object_agent",
+            status=SubAgentStatus.COMPLETED,
+            evidence={"images": []},
+            stats={"model_calls": 0, "tool_calls": 1, "elapsed_ms": 5},
+        )
+        deep_agent = MagicMock()
+        deep_agent.invoke.return_value = {"messages": [
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "task", "args": {
+                    "subagent_type": "smart_case_match_agent",
+                    "description": "匹配晋南暴雨相似个例",
+                }, "id": "t"}],
+            ),
+            ToolMessage(
+                content=json.dumps({"cases": [_case("介休樊王").to_dict()]}, ensure_ascii=False),
+                tool_call_id="t",
+            ),
+            AIMessage(content="推荐该个例作为晋南暴雨的相似参考。"),
+        ]}
+        supervisor = SupervisorAgent(
+            _settings(), retrieval, qa, pg_agent, milvus_agent, object_agent,
+            budget=AgentBudget(max_seconds=60, max_steps=4, max_model_calls=5),
+            deep_agent=deep_agent,
+        )
+        response = supervisor.answer("这次晋南暴雨有没有类似的历史过程可以参考？")
+
+        # 未走 fast_path：Deep Agent 图被调用，且产生了 smart_case_match_agent 委派。
+        deep_agent.invoke.assert_called_once()
+        self.assertEqual(response["termination_reason"], "completed")
+        delegate_records = [r for r in response["agent_runs"] if r.get("type") == "delegate"]
+        self.assertEqual(delegate_records[0]["agent"], "smart_case_match_agent")
+
+    def test_similar_cases_fast_hits_not_internal_error(self) -> None:
+        """相似个例 + 预检命中（非空 dict filters）：不得 internal_error，pg_agent 收到 dict 形态 filters。
+
+        说明：回归 dispatch_pg 把 fast.filters（QueryFilters.to_dict() 产物，恒非空 dict）
+        误当作 QueryFilters 调用 to_dict() 导致 AttributeError 的缺陷；修复后应正常进入
+        Deep 委派，pg_agent 任务上下文中的 filters 保持 dict 契约（pg_agent 入口
+        filters_from_dict 只吃 dict）。
+        """
+        retrieval = MagicMock()
+        retrieval.retrieve.return_value = _fake_result([_case("介休樊王")])
+        qa = _FakeQa()
+        captured: dict = {}
+        pg_agent = MagicMock()
+
+        def _pg_run(task):
+            captured["filters"] = task.context.get("filters")
+            return ResultMessage(
+                task_id=task.task_id, agent_id="pg_agent",
+                status=SubAgentStatus.COMPLETED,
+                evidence={"cases": [_case("介休樊王").to_dict()]},
+                reflection="预检命中",
+                stats={"model_calls": 0, "tool_calls": 1, "elapsed_ms": 5},
+            )
+
+        pg_agent.run.side_effect = _pg_run
+        milvus_agent = MagicMock()
+        object_agent = MagicMock()
+        object_agent.run.return_value = ResultMessage(
+            task_id="t", agent_id="object_agent",
+            status=SubAgentStatus.COMPLETED,
+            evidence={"images": []},
+            stats={"model_calls": 0, "tool_calls": 1, "elapsed_ms": 5},
+        )
+        deep_agent = MagicMock()
+        deep_agent.invoke.return_value = {"messages": [
+            AIMessage(content="已委派 smart_case_match_agent 完成相似匹配。"),
+        ]}
+        supervisor = SupervisorAgent(
+            _settings(), retrieval, qa, pg_agent, milvus_agent, object_agent,
+            budget=AgentBudget(max_seconds=60, max_steps=4, max_model_calls=5),
+            deep_agent=deep_agent,
+        )
+        response = supervisor.answer("这次晋南暴雨有没有类似的历史过程可以参考？")
+        # 修复前：dispatch_pg 抛 AttributeError → 两级降级 → internal_error。
+        self.assertNotEqual(response["termination_reason"], "internal_error")
+        # pg_agent 收到 dict 形态 filters，且 disasters 为空列表（QueryFilters().to_dict() 产物）。
+        self.assertIsInstance(captured["filters"], dict)
+        self.assertEqual(captured["filters"]["disasters"], [])
 
     def test_city_level_with_station_location_upgrades_to_agent_loop(self) -> None:
         """市级问句即使指标带站点 location 也须升级 Agent 循环获取市级信息。"""
