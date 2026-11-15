@@ -1,0 +1,64 @@
+import DOMPurify from "dompurify";
+import { marked } from "marked";
+
+marked.setOptions({
+  breaks: true,
+  gfm: true,
+});
+
+// 图片 ID 按固定命名格式识别，不依赖当前回答附带的图片列表是否包含该资源。
+const IMAGE_ID_PATTERN = /^.+-page-\d{3}-(?:snapshot|image-\d{3})$/;
+
+const escapeHtml = (value) =>
+  String(value)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+
+// 回答采用 GFM Markdown 渲染，清洗 HTML 后再写入页面，兼顾表格展示与内容安全。
+export const renderMarkdown = (content) => {
+  const markdown = String(content || "")
+    .replace(
+      /(\*\*|__)?对应图片ID[:：]?(\*\*|__)?[:：]?/g,
+      (_match, open = "", close = "") => `${open}对应图片${close}`
+    )
+    .replace(/`([^`\r\n]+)`/g, (source, rawImageId) => {
+      const imageId = rawImageId.trim();
+      if (!IMAGE_ID_PATTERN.test(imageId)) return source;
+      const safeImageId = escapeHtml(imageId);
+      return `<a href="#" class="markdown-image-id" data-image-id="${safeImageId}" role="button" aria-label="查看图片 ${safeImageId}"><code>${safeImageId}</code></a>`;
+    });
+
+  return DOMPurify.sanitize(marked.parse(markdown), {
+    ADD_ATTR: ["data-image-id", "role", "aria-label"],
+  });
+};
+
+// 后端 retrieval 阶段使用 running，前端占位消息使用 streaming，两者都属于处理中状态。
+export const isProcessingMessage = (message) =>
+  Boolean(
+    message?.role === "assistant" &&
+    (message.status === "streaming" || message.status === "running")
+  );
+
+// 相似个例的回答同时展示结构化卡片与 markdown 文本，均保留。
+export const showTextContent = (message) => Boolean(message?.content);
+
+// 柱状图以当前结果中的最大值为基准计算相对宽度。
+export const barPercent = (value, items = []) => {
+  const maximum = Math.max(...items.map((item) => Number(item.value) || 0), 1);
+  return Math.max(2, Math.round(((Number(value) || 0) / maximum) * 100));
+};
+
+// 通过事件委托捕获 v-html 中的图片 ID；rebuild 无 /api/image-evidence 兜底，
+// 只从消息自带的 images 列表里按 image_id 匹配（预签名 URL 可直接展示）。
+export const resolveMarkdownImage = (event, message) => {
+  const link = event.target?.closest?.(".markdown-image-id[data-image-id]");
+  if (!link) return null;
+  event.preventDefault();
+  const imageId = link.getAttribute("data-image-id");
+  const image = (message.images || []).find((item) => String(item.image_id || "") === imageId);
+  return image ? { ...image, image_id: imageId } : { image_id: imageId, url: "" };
+};

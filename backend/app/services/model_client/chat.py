@@ -120,6 +120,7 @@ class DashScopeChatClient:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
         temperature: float = 0.1,
+        model: str | None = None,
     ) -> dict[str, Any]:
         """发送 OpenAI 兼容消息列表，可选携带工具定义，返回助手消息。
 
@@ -127,12 +128,15 @@ class DashScopeChatClient:
             messages: OpenAI 格式消息列表（system/user/assistant/tool）。
             tools: OpenAI 兼容工具定义列表（function calling）。
             temperature: 采样温度。
+            model: 模型名覆盖；为空时使用 settings.dashscope_chat_model
+                （供 Deep 主/子 Agent 分层模型使用）。
         返回：
             {"content": 文本内容, "tool_calls": 原始工具调用列表}；
             无 tool_calls 时 tool_calls 为空列表。
         """
+        resolved_model = model or self.settings.dashscope_chat_model
         body: dict[str, Any] = {
-            "model": self.settings.dashscope_chat_model,
+            "model": resolved_model,
             "temperature": temperature,
             "messages": messages,
             "enable_thinking": False,
@@ -149,7 +153,7 @@ class DashScopeChatClient:
         with child_trace_scope(
             name="chat.function_call",
             as_type="generation",
-            model=self.settings.dashscope_chat_model,
+            model=resolved_model,
             model_parameters={"temperature": temperature},
             input={
                 "messages": len(messages),

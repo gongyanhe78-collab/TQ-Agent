@@ -33,7 +33,7 @@ from app.core.langfuse import (
     set_trace_tags,
     update_observation,
 )
-from app.services.query.intent import parse_query_intent
+from app.services.query.intent import has_implicit_similar_signal, parse_query_intent
 from app.services.query.models import CountEvidence, CountGroup, RetrievalResult
 from app.services.query.qa import QuestionAnswerAgent, verify_answer_against_evidence
 from app.services.query.retrieval import QueryRetrievalService
@@ -60,6 +60,7 @@ class SupervisorAgent:
         object_agent: Any,
         budget: AgentBudget | None = None,
         deep_agent: Any | None = None,
+        chat: Any | None = None,
     ) -> None:
         self.settings = settings
         self.retrieval = retrieval
@@ -70,6 +71,8 @@ class SupervisorAgent:
         self.budget = budget or AgentBudget.from_settings(settings)
         # Deep Agents 生产级 harness（CompiledStateGraph）；None 表示走确定性循环。
         self.deep_agent = deep_agent
+        # 聊天客户端：用于 LLM 意图分类兜底（规则未命中时判断是否相似个例）。
+        self.chat = chat
 
     def answer(
         self,
@@ -146,6 +149,12 @@ class SupervisorAgent:
         tracker = BudgetTracker(self.budget)
         intent = parse_query_intent(question, explicit_filters=filters, top_k=top_k)
         slots = slots_from_intent(intent)
+        # M1：规则层未判定相似个例、但问题含隐式研判信号（实况描述/分析/预警等）时，
+        # 用 LLM 意图分类兜底，让"当前灾害实况 + 帮我分析并作出预警"类问题进入相似个例管线。
+        if slots.get("route") != "similar_cases" and has_implicit_similar_signal(question):
+            if self._classify_similar_intent(question):
+                slots["route"] = "similar_cases"
+                slots["similar_intent_source"] = "llm_classifier"
         fast: RetrievalResult | None = None
         # 计数类问题需要两阶段（PG 计数 + Milvus 原文详情），直接进入 Agent 循环。
         if not slots.get("count_question"):
@@ -429,14 +438,27 @@ class SupervisorAgent:
                 # 跳过带单位数值断言，避免“相似度 85%”被当作证据数值误杀；
                 # 普通路由保持严格校验。
                 check_numbers = slots.get("route") != "similar_cases"
-                if final_answer and verify_answer_against_evidence(
-                    final_answer, result, check_numbers=check_numbers,
-                ):
-                    response = self.qa.synthesize_with_answer(result, final_answer)
-                    update_observation(span, output={
-                        "llm_used": True, "verified": True,
-                        "delegation_replies": result.delegation_replies,
-                    })
+                if final_answer:
+                    verified = verify_answer_against_evidence(
+                        final_answer, result, check_numbers=check_numbers,
+                    )
+                    if verified:
+                        response = self.qa.synthesize_with_answer(result, final_answer)
+                        update_observation(span, output={
+                            "llm_used": True, "verified": True,
+                            "delegation_replies": result.delegation_replies,
+                        })
+                    else:
+                        # M4/B-2：不丢弃 Deep 图已生成好的 final_answer。
+                        # 校验只作提示：保留原文并追加 warning，避免页面退化 fallback。
+                        result.warnings.append(
+                            "Deep Agent 回答未通过证据数值校验，已保留其原文；引用数据请以证据为准。"
+                        )
+                        response = self.qa.synthesize_with_answer(result, final_answer)
+                        update_observation(span, output={
+                            "llm_used": True, "verified": False, "kept_final_answer": True,
+                            "delegation_replies": result.delegation_replies,
+                        })
                 else:
                     response = self.qa.synthesize(result)
                     update_observation(span, output={
@@ -479,6 +501,61 @@ class SupervisorAgent:
         # 主动冲刷，让 deep 图内的 span 尽快导出可见。
         flush_langfuse()
         return result
+
+    def _classify_similar_intent(self, question: str) -> bool:
+        """用 LLM 判断问题是否需要相似个例匹配（规则层未命中时的语义兜底）。
+
+        参数说明：
+            question: 用户原始问题。
+        返回：
+            需要相似个例匹配返回 True；模型不可用/解析失败返回 False（回退规则结果）。
+        """
+        chat = self.chat or getattr(self.qa, "chat", None)
+        if chat is None:
+            return False
+        try:
+            available = chat.is_available()
+        except Exception:
+            available = False
+        if not available:
+            return False
+        system_prompt = (
+            "你是气象灾害问答系统的意图分类器。判断用户问题是否需要"
+            "“从历史个例库匹配相似个例做参考研判/预警”。\n"
+            "判定为需要(true)的场景：\n"
+            "- 用户描述了一个当前/新发生的灾害过程（实况、降水量、站点等），"
+            "并要求分析/预警/预报/预判/参考；\n"
+            "- 用户问“像历史上的哪次/有没有类似过程/相似个例参考/怎么做预报”。\n"
+            "判定为不需要(false)的场景：\n"
+            "- 只问历史统计/计数（几次、多少）；\n"
+            "- 只问某个历史时段/个例的实况细节；\n"
+            "- 普通知识问答。\n"
+            "只输出 JSON，不要输出其他内容："
+            "{\"need_similar_case\": true或false, \"reason\": \"一句话\"}"
+        )
+        try:
+            with child_trace_scope(
+                name="intent_classifier", as_type="chain",
+                input={"question": question},
+            ) as span:
+                result = chat.chat(
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": question},
+                    ],
+                    temperature=0.0,
+                    model=getattr(self.settings, "dashscope_supervisor_model", None),
+                )
+                text = str(result.get("content") or "").strip()
+                payload = json.loads(text)
+                need = bool(payload.get("need_similar_case"))
+                update_observation(span, output={
+                    "need_similar_case": need,
+                    "reason": payload.get("reason", ""),
+                })
+                return need
+        except Exception:
+            return False
 
     def _build_result(self, state: AgentState) -> RetrievalResult:
         """把证据包组装为可合成的检索结果。"""
@@ -856,6 +933,16 @@ def _compose_similar_case_hint(slots: dict[str, Any]) -> str:
     )
 
 
+_SUBAGENT_TRIGGER_GUIDE = (
+    "【子 Agent 触发场景】\n"
+    "- smart_case_match_agent：用户给出一个【当前/新发生的灾害过程】"
+    "（实况/环流/强度描述，可能不在知识库时间范围内）并要求分析、预警、预报、"
+    "预判或历史参考时，必须委派 smart_case_match_agent 去历史个例库匹配 top3 相似个例"
+    "做参考研判；不要用 milvus_search_chunks / pg_find_cases 自行罗列替代。\n"
+    "- pg_agent / milvus_agent / object_agent：结构化检索、原文检索、图件装配。"
+)
+
+
 def _compose_deep_task(question: str, state: AgentState) -> str:
     """组装 Deep Agents 委派任务：问题 + 确定性预检摘要 + 个例白名单。
 
@@ -895,8 +982,12 @@ def _compose_deep_task(question: str, state: AgentState) -> str:
     if case_ids:
         lines.append(f"个例白名单 case_ids：{','.join(case_ids)}")
         lines.append("需要原文站点级细节时，请把上述 case_ids 白名单传给 milvus_search_chunks。")
+    # M1：无论 route 是否 similar_cases，都注入子 Agent 触发场景说明，
+    # 把"是否需要相似个例参考"的判断权交给主 Agent（不依赖硬编码关键词）。
     lines.append("")
-    lines.append("请继续完成回答：按需委派 pg_agent/milvus_agent/object_agent，最终给出完整结论。")
+    lines.append(_SUBAGENT_TRIGGER_GUIDE)
+    lines.append("")
+    lines.append("请继续完成回答：先判断用户意图属于哪类，再用 write_todos 规划并委派，最终给出完整结论。")
     return "\n".join(lines)
 
 
@@ -967,6 +1058,16 @@ def _extract_deep_evidence(
                 plan_steps.append({
                     "type": "plan", "tool": "write_todos", "todos": args,
                 })
+            elif name in (
+                "pg_find_cases", "pg_count_cases", "milvus_search_chunks",
+                "object_lookup_images", "smart_case_match_search",
+            ):
+                # M6：记录主 Agent 直接工具调用（供前端"Agent 执行流程"面板展示）。
+                delegation_runs.append({
+                    "type": "tool", "tool": name,
+                    "args": _summarize_run_args(dict(args)),
+                    "agent": "supervisor",
+                })
             elif name == "task":
                 agent = str(args.get("subagent_type") or args.get("agent") or "")
                 task = str(args.get("description") or args.get("task") or "")
@@ -987,12 +1088,18 @@ def _extract_deep_evidence(
         if isinstance(message, ToolMessage) and task_info:
             reply = str(getattr(message, "content", "") or "").strip()
             task = task_info["task"]
+            # 结构化回复（response_format）时，ToolMessage 内容是 JSON；
+            # 用其中的 report 字段作为可读回复展示，结构化字段走下方证据提取。
+            payload = _parse_tool_json(reply)
+            display_reply = reply
+            if isinstance(payload, dict) and payload.get("report"):
+                display_reply = str(payload["report"])
             # 防回声：回复文本 == 委派任务文本视为未回复，不回流证据。
             if reply and reply != task.strip():
                 evidence["delegation_replies"].append({
                     "agent": task_info["agent"],
                     "task": task,
-                    "reply": reply,
+                    "reply": display_reply,
                 })
                 # 纯文本回复并入 chunks（chunk_type=delegate_reply）；
                 # JSON 证据仍走既有结构化路径，避免重复计一次。
@@ -1026,6 +1133,28 @@ def _extract_deep_evidence(
         if "total" in payload or "groups" in payload:
             evidence["counts"] = payload
     return plan_steps, delegation_runs, evidence
+
+
+def _summarize_run_args(args: dict[str, Any]) -> dict[str, Any]:
+    """工具调用参数摘要：长浮点向量只保留长度，其余 JSON 安全化。
+
+    参数说明：
+        args: 工具调用参数 dict。
+    返回：
+        可 JSON 序列化的参数摘要。
+    """
+    summary: dict[str, Any] = {}
+    for key, value in args.items():
+        if isinstance(value, list):
+            if value and all(isinstance(item, (int, float)) for item in value) and len(value) > 8:
+                summary[key] = f"list[{len(value)}]"
+            else:
+                summary[key] = list(value)
+        elif isinstance(value, dict):
+            summary[key] = _summarize_run_args(value)
+        elif value is not None:
+            summary[key] = value
+    return summary
 
 
 def _parse_tool_json(content: Any) -> dict[str, Any] | None:

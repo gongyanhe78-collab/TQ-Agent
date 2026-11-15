@@ -62,12 +62,15 @@ def verify_answer_against_evidence(
             supported = _supported_total_counts(result)
             if any(count not in supported for count in total_counts):
                 return False
-    # 2. 数字断言：带单位的数值必须能在指标值/区间中找到。
+    # 2. 数字断言：带单位的数值必须在指标值/区间中找到。
     #    相似个例类回答（check_numbers=False）跳过，避免“相似度 85%”这类
     #    分数被当作证据数值误杀。
+    #    M4 放宽：用户问题原文中出现的带单位数值（当前事件实况，如 120~240 毫米）
+    #    一并视为可支撑数值——回答引用问题自带数字不构成事实错误，不再误杀。
     if check_numbers:
         measured = _measured_numbers(answer)
         supported = _supported_metric_numbers(result)
+        supported.update(_measured_numbers(result.question))
         if any(number not in supported for number in measured):
             return False
     return True

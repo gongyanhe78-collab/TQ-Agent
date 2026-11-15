@@ -33,7 +33,21 @@ _BROAD_DISASTER_PARENTS = {
     "雷暴": "雷暴大风",
     "浓雾": "雾",
 }
-_SIMILAR_TERMS = ("相似", "类似", "相像", "同类", "比较", "对比", "异同")
+_SIMILAR_TERMS = (
+    "相似", "类似", "相像", "同类", "比较", "对比", "异同",
+    "像哪", "像什么", "像不像", "像历史上", "有没有类似过程", "有没有相似过程",
+    "类似过程", "相似过程", "历史类似", "重演",
+)
+# 当前灾害过程描述信号：描述"现在/刚刚发生的实况"（隐式相似个例语义的一部分）。
+_CURRENT_EVENT_TERMS = (
+    "昨日", "今日", "昨夜", "今晨", "夜间", "白天", "凌晨",
+    "实况", "目前", "当前", "出现了", "新过程", "过程描述",
+)
+# 研判/预判动作信号：要求分析、预警、预报、参考等（隐式相似个例语义的另一部分）。
+_ANALYSIS_ACTION_TERMS = (
+    "分析", "预警", "预报", "预判", "研判", "建议", "注意",
+    "参考", "怎么办", "防范", "应对", "评估",
+)
 # 比较/多目标语义触发词：命中后把问题拆成多个目标（如“1月与7月比”）。
 _COMPARISON_TERMS = ("有什么不同", "有何不同", "差别", "区别", "不同", "对比", "比较")
 # “跟…比”模式：跟 + 短句（不含句读） + 比，如“跟7月的灾害次数比”。
@@ -68,6 +82,43 @@ def is_count_question(text: str) -> bool:
     return any(
         term in text
         for term in ("哪种灾种最多", "哪些灾种", "哪种灾害最多", "哪些灾害")
+    )
+
+
+def _is_similar_case_intent(text: str, count_question: bool) -> bool:
+    """判断问题是否需要相似个例匹配。
+
+    判定分两层：
+        1. 显式触发词（相似/类似/像哪次/历史类似/重演等）→ 直接判定；
+        2. 组合规则（隐式语义）：当前灾害实况描述（昨日/实况/出现了等）
+           + 研判动作（分析/预警/预报/研判等）→ 判定为需要（如"实况+帮我分析并作出预警"）。
+    计数类问题即使含部分触发词也优先按计数处理，避免"昨日预警几次"被误判。
+
+    参数说明：
+        text: 已归一化的问题文本。
+        count_question: 是否已判定为计数类问题。
+    返回：
+        需要相似个例匹配返回 True，否则返回 False。
+    """
+    if any(term in text for term in _SIMILAR_TERMS):
+        return True
+    if count_question:
+        return False
+    has_event = any(term in text for term in _CURRENT_EVENT_TERMS)
+    has_action = any(term in text for term in _ANALYSIS_ACTION_TERMS)
+    return has_event and has_action
+
+
+def has_implicit_similar_signal(text: str) -> bool:
+    """是否含隐式相似个例信号（实况描述或研判动作），供 LLM 意图分类兜底判定。
+
+    参数说明：
+        text: 已归一化的问题文本。
+    返回：
+        含实况描述或研判动作信号返回 True，否则返回 False。
+    """
+    return any(term in text for term in _CURRENT_EVENT_TERMS) or any(
+        term in text for term in _ANALYSIS_ACTION_TERMS
     )
 
 
@@ -119,7 +170,7 @@ def parse_query_intent(
     count_question = is_count_question(normalized)
 
     route = "hybrid"
-    if any(term in normalized for term in _SIMILAR_TERMS):
+    if _is_similar_case_intent(normalized, count_question):
         route = "similar_cases"
     elif _has_structured_filters(filters) and any(
         term in normalized for term in _STAT_TERMS

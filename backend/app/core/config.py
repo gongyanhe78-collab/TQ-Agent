@@ -60,6 +60,8 @@ class Settings:
             三类对象存储 bucket 名称。
         dashscope_api_key/dashscope_base_url: DashScope OpenAI 兼容接口配置。
         dashscope_chat_model/dashscope_embedding_model: 对话与向量模型名称。
+        dashscope_supervisor_model: Deep 主 Agent（Supervisor）使用的模型名
+            （子 Agent 仍用 dashscope_chat_model，主 Agent 用更强的模型做意图识别与规划）。
         dashscope_rerank_model/dashscope_rerank_endpoint: 重排序模型与独立原子端点。
         rerank_enabled/rerank_candidate_top_k/rerank_timeout_seconds:
             是否启用重排序、送入重排序的候选数和请求超时。
@@ -103,6 +105,7 @@ class Settings:
     dashscope_api_key: str
     dashscope_base_url: str
     dashscope_chat_model: str
+    dashscope_supervisor_model: str
     dashscope_embedding_model: str
     dashscope_rerank_model: str
     dashscope_rerank_endpoint: str
@@ -183,6 +186,9 @@ class Settings:
             ),
             dashscope_chat_model=_env_value(
                 "DASHSCOPE_CHAT_MODEL", "qwen3.7-flash"
+            ),
+            dashscope_supervisor_model=_env_value(
+                "DASHSCOPE_SUPERVISOR_MODEL", "qwen3.8-flash"
             ),
             dashscope_embedding_model=_env_value(
                 "DASHSCOPE_EMBEDDING_MODEL", "text-embedding-v4"

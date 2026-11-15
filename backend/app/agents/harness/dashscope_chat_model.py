@@ -28,6 +28,7 @@ class DashScopeChatModel(BaseChatModel):
     client: Any
     temperature: float = 0.1
     bound_tools: list[Any] | None = None
+    model: Optional[str] = None
 
     @property
     def _llm_type(self) -> str:
@@ -73,6 +74,7 @@ class DashScopeChatModel(BaseChatModel):
             messages=openai_messages,
             tools=tools,
             temperature=self.temperature,
+            model=self.model,
         )
         content = result.get("content") or ""
         raw_tool_calls = result.get("tool_calls") or []

@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import pathlib
 import uuid
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
 from fastapi import FastAPI, Request, Response
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.api.routes.query import router as query_router
 from app.agents.smart_case_match.router import router as smart_case_match_router
@@ -71,6 +74,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "object_endpoint": resolved.object_endpoint,
             "langfuse_enabled": resolved.langfuse_enabled,
         }
+
+    # 前端静态托管：frontend/dist 存在时挂载资源并做 SPA fallback，
+    # 使单进程 uvicorn 同时服务页面与 API；dist 不存在时跳过（纯 API 模式）。
+    # 注意：该块必须放在 /health 等具体路由之后注册，否则 catch-all 会先拦截。
+    frontend_dist = pathlib.Path(__file__).resolve().parents[2] / "frontend" / "dist"
+    if frontend_dist.is_dir():
+        assets_dir = frontend_dist / "assets"
+        if assets_dir.is_dir():
+            app.mount(
+                "/assets",
+                StaticFiles(directory=assets_dir),
+                name="frontend-assets",
+            )
+
+        @app.get("/", include_in_schema=False, response_model=None)
+        def index() -> Response:
+            """返回前端入口页。"""
+            return FileResponse(frontend_dist / "index.html")
+
+        @app.get("/{full_path:path}", include_in_schema=False, response_model=None)
+        def spa_fallback(full_path: str) -> Response:
+            """未匹配到 API 的路径回退到前端入口（SPA 前端路由）。"""
+            if full_path.startswith(("api/", "health")):
+                return Response(status_code=404)
+            return FileResponse(frontend_dist / "index.html")
 
     return app
 

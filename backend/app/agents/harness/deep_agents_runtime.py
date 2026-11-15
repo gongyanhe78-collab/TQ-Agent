@@ -21,9 +21,10 @@ from app.agents.tools.schemas import (
 )
 from app.core.config import Settings
 from app.agents.smart_case_match.agent import SmartCaseMatchAgent
+from app.agents.harness.repeat_guard import RepeatCallGuardMiddleware
 from app.agents.smart_case_match.agent_card import SMART_CASE_MATCH_AGENT_CARD
 from app.agents.smart_case_match.infrastructure.data_store import PgMilvusDataStore
-from app.agents.smart_case_match.schemas import SmartCaseMatchRequest
+from app.agents.smart_case_match.schemas import SmartCaseMatchRequest, SmartCaseMatchStructuredReply
 from app.services.model_client.embedding import DashScopeEmbeddingClient
 from app.services.model_client.rerank import DashScopeRerankClient
 from app.services.vector.hybrid import MilvusHybridRetriever
@@ -224,6 +225,7 @@ def build_subagent_specs(
                 "先核对 total 与 window_total，漏了灾种就补全后再统计。"
             ),
             "tools": [by_name["pg_find_cases"], by_name["pg_count_cases"]],
+            "middleware": [RepeatCallGuardMiddleware(max_rounds=2, agent_label="pg_agent")],
             "mode": "isolated",
         },
         {
@@ -236,8 +238,12 @@ def build_subagent_specs(
             "system_prompt": (
                 "你是 Milvus 原文检索子 Agent。只能使用 milvus_search_chunks 检索文本块。"
                 "若上下文给了 case_ids 白名单，务必传给 milvus_search_chunks 以缩小范围。"
+                "收敛规则：同一工具同一参数禁止重复调用；每次调用前先说明本次与上次有何不同"
+                "（新关键词/新 case_ids/上次缺什么），否则视为无效调用；"
+                "检索结果已足够支撑回答时立即停止调用并给出结论，最多检索 3 次。"
             ),
             "tools": [by_name["milvus_search_chunks"]],
+            "middleware": [RepeatCallGuardMiddleware(max_rounds=4, agent_label="milvus_agent")],
             "mode": "isolated",
         },
         {
@@ -245,13 +251,22 @@ def build_subagent_specs(
             "description": SMART_CASE_MATCH_AGENT_CARD.description,
             "system_prompt": (
                 "你是相似个例匹配子 Agent。只能使用 smart_case_match_search 工具。"
-                "用户问“像历史上的哪次/有没有类似过程/相似个例参考/怎么做预报”时调用；"
+                "触发场景：用户给出一个【当前/新发生的灾害过程】（实况/环流/强度描述，"
+                "可能不在知识库时间范围内）并要求分析、预警、预报或历史参考时调用；"
+                "如“实况+帮我分析一下并作出预警”“像历史上哪次”“有没有类似过程”。"
                 "统计/计数类问题（如“几次/多少”）不调用。"
                 "多轮追问时：条件变化（新的灾种/区域/日期）就带上新条件重新调用；"
                 "只问“为什么选第几个/解释一下”时携带 previous_results 与 follow_up，"
-                "不重跑全管线。"
+                "不重跑全管线。同一参数禁止重复调用。"
+                "【结构化输出要求】调用 smart_case_match_search 拿到 JSON 结果后，"
+                "在最终回答中按响应格式输出：report 字段写一份完整的中文研判报告（Markdown，"
+                "含 Top3 个例信息、匹配理由、参考经验、关键差异、预警建议）；"
+                "matched_cases / forecast_summary / forecast_tips / warnings 四个字段"
+                "必须从工具返回的 JSON 中【原样拷贝】，禁止改写、遗漏或自行编造。"
             ),
             "tools": [by_name["smart_case_match_search"]],
+            "response_format": SmartCaseMatchStructuredReply,
+            "middleware": [RepeatCallGuardMiddleware(max_rounds=2, agent_label="smart_case_match_agent")],
             "mode": "isolated",
         },
         {
@@ -263,8 +278,11 @@ def build_subagent_specs(
             "system_prompt": (
                 "你是图件装配子 Agent。只能使用 object_lookup_images 读取图件。"
                 "按给定 case_ids 与灾种返回图件清单与访问 URL。"
+                "收敛规则：一次调用即可覆盖全部 case_ids；不要对同一 case_ids 重复调用；"
+                "结果已取得时立即给出清单与访问 URL。"
             ),
             "tools": [by_name["object_lookup_images"]],
+            "middleware": [RepeatCallGuardMiddleware(max_rounds=3, agent_label="object_agent")],
             "mode": "isolated",
         },
     ]
@@ -283,7 +301,7 @@ _PRODUCTION_SYSTEM_PROMPT = """你是山西省气象灾害个例智能问答系�
   - pg_agent：PostgreSQL 结构化检索与计数。
   - milvus_agent：原文混合检索（站点级细节、数值出处）。
   - object_agent：图件装配。
-  - smart_case_match_agent：相似个例匹配（像历史上哪次/有没有类似过程/相似个例参考时委派；统计计数不委派）。
+  - smart_case_match_agent：相似个例匹配（用户给出【当前/新发生的灾害过程】并要求分析/预警/预报/参考时委派，如"实况+帮我分析并作出预警"；统计计数不委派）。
 - write_todos：多步任务先写计划，每完成一步立即标记 completed。
 
 ## 执行规则
@@ -328,7 +346,14 @@ def build_production_agent(
     from deepagents import create_deep_agent
     from langchain.agents.middleware import TodoListMiddleware
 
-    chat_model = DashScopeChatModel(client=chat_client)
+    # 模型分层：主 Agent 用更强的模型（意图识别/规划），子 Agent 用默认对话模型。
+    # dashscope_supervisor_model 为空/不可用时回退到 dashscope_chat_model，保证可用。
+    supervisor_model = getattr(settings, "dashscope_supervisor_model", "") or settings.dashscope_chat_model
+    main_chat_model = DashScopeChatModel(
+        client=chat_client,
+        model=supervisor_model or settings.dashscope_chat_model,
+    )
+    sub_chat_model = DashScopeChatModel(client=chat_client, model=settings.dashscope_chat_model)
     runtime_tools = tools if tools is not None else build_runtime_tools(
         settings,
         embedding_client=embedding_client,
@@ -336,11 +361,16 @@ def build_production_agent(
         reranker=reranker,
     )
     subagents = build_subagent_specs(settings, runtime_tools)
+    # 每个子 Agent 绑定子模型（qwen3.7-flash），主 Agent 用 supervisor_model（qwen3.8-flash）。
+    subagents = [
+        {**spec, "model": sub_chat_model}
+        for spec in subagents
+    ]
     # 主 Agent 直接工具不暴露 smart_case_match_search（只作为子 Agent 白名单工具），
     # 避免相似个例匹配这类长管线被主 Agent 当成普通工具直接调用而绕过子 Agent 上下文。
     main_tools = [item for item in runtime_tools if item.name != "smart_case_match_search"]
     return create_deep_agent(
-        model=chat_model,
+        model=main_chat_model,
         tools=main_tools,
         middleware=[TodoListMiddleware()],
         subagents=subagents,

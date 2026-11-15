@@ -87,6 +87,34 @@ class SmartCaseMatchResponse(BaseModel):
     )
 
 
+class SmartCaseMatchStructuredReply(BaseModel):
+    """相似个例子 Agent 的结构化回复（deepagents response_format 用）。
+
+    让子 Agent 在生成可读研判报告的同时，把工具返回的 structured 字段
+    （matched_cases / forecast_summary / forecast_tips / warnings）原样带回
+    给主 Agent，保证前端 top3 卡片与研判面板有结构化数据可渲染。
+
+    参数说明：
+        report: 面向用户的中文研判报告（Markdown），含 Top3 匹配理由/参考经验/关键差异/预警建议。
+        matched_cases: smart_case_match_search 返回的 matched_cases 原样拷贝（最多 3 个）。
+        forecast_summary: smart_case_match_search 返回的 forecast_summary 原样拷贝。
+        forecast_tips: smart_case_match_search 返回的 forecast_tips 原样拷贝。
+        warnings: 匹配过程中的警告信息。
+    """
+
+    report: str = Field(default="", max_length=20000, description="面向用户的中文研判报告（Markdown）")
+    matched_cases: list[dict[str, Any]] = Field(
+        default_factory=list, description="匹配到的历史相似个例列表（最多 3 个，按相似度降序）"
+    )
+    forecast_summary: dict[str, Any] = Field(
+        default_factory=dict, description="基于相似个例推导的预报结论摘要"
+    )
+    forecast_tips: list[dict[str, Any]] = Field(
+        default_factory=list, description="预报提示与业务关注点列表"
+    )
+    warnings: list[str] = Field(default_factory=list, description="警告信息列表")
+
+
 class SmartCaseState(TypedDict, total=False):
     """LangGraph 节点之间传递的内部状态。
 

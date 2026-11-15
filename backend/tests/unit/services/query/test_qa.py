@@ -500,3 +500,24 @@ def _metric_result(value: float) -> RetrievalResult:
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestVerifyQuestionNumbers(unittest.TestCase):
+    """M4：用户问题自带数值应纳入可支撑数值集合。"""
+
+    def test_question_numbers_are_supported(self):
+        """回答引用用户问题自带数值（当前事件实况）不应被误杀。"""
+        result = dataclasses.replace(
+            _metric_result(303.0),
+            question="昨日晋东南累计降水120毫米，帮我分析",
+        )
+        self.assertTrue(
+            verify_answer_against_evidence("累计降水量达到120毫米 [P1]", result)
+        )
+
+    def test_number_outside_question_and_evidence_still_fails(self):
+        """既不在证据也不在问题里的数值仍应校验失败（防幻觉）。"""
+        result = _metric_result(303.0)
+        self.assertFalse(
+            verify_answer_against_evidence("最大降水量 999mm [P1]", result)
+        )

@@ -90,6 +90,7 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
         object_agent,
         budget=AgentBudget.from_settings(resolved),
         deep_agent=deep_agent,
+        chat=chat,
     )
     return ServiceContainer(
         settings=resolved,

@@ -200,3 +200,37 @@ class TestQueryIntent(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSimilarCaseImplicitRouting(unittest.TestCase):
+    """M1：隐式相似个例语义路由（实况描述 + 分析/预警，而非仅硬编码关键词）。"""
+
+    def test_current_event_plus_analysis_warning_routes_similar(self):
+        """“当前灾害实况 + 帮我分析并作出预警”应判定为相似个例路由。"""
+        question = (
+            "昨日夜间至今日白天，在副热带高压边缘暖湿气流与太行山前地形辐合的共同作用下，"
+            "晋东南出现极端暖区暴雨。晋城、长治沿线累计降水量普遍达到120至240毫米，"
+            "部分迎风坡站点突破280毫米，小时雨强维持在40至70毫米。"
+            "此次过程无明显冷空气触发，主要依靠低层充沛水汽和地形强迫抬升，"
+            "导致降水持续时间长、累积雨量极大。由于土壤含水量已趋于饱和，"
+            "地质灾害滞后效应显著，需重点关注山区沟谷、边坡及水库下游安全，"
+            "气象服务周期需适当延长 帮我分析一下并作出预警"
+        )
+        intent = parse_query_intent(question)
+        self.assertEqual(intent.route, "similar_cases")
+
+    def test_xiang_na_phrase_routes_similar(self):
+        """“像哪几次/像历史上哪次”等口语问法应判定为相似个例路由。"""
+        self.assertEqual(parse_query_intent("晋东南暖区暴雨像哪几次").route, "similar_cases")
+        self.assertEqual(parse_query_intent("晋东南暖区暴雨像历史上哪次").route, "similar_cases")
+        self.assertEqual(parse_query_intent("有没有类似2025-07的过程可参考").route, "similar_cases")
+
+    def test_count_question_not_rerouted_by_warning_word(self):
+        """计数类问题即使含“预警”也不应被组合规则误判为相似个例。"""
+        intent = parse_query_intent("昨日高温预警发布了几次")
+        self.assertEqual(intent.route, "structured_cases")
+
+    def test_plain_historical_analysis_keeps_hybrid(self):
+        """纯历史时段分析（无当前事件描述）不应被组合规则误判，留待 LLM 兜底。"""
+        intent = parse_query_intent("分析一下2025年7月晋北暴雨过程")
+        self.assertEqual(intent.route, "hybrid")

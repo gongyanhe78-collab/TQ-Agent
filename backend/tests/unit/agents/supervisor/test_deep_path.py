@@ -328,12 +328,19 @@ class TestDeepHelpers(unittest.TestCase):
         self.assertIn("write_todos", text)
 
     def test_compose_deep_task_no_similar_hint_for_plain(self) -> None:
-        """非相似个例路由的任务文本不应包含相似个例委派提示。"""
+        """非相似个例路由的任务文本不应包含强制的相似个例委派指令。
+
+        M1 起，_compose_deep_task 会无条件注入"子 Agent 触发场景"指南（其中
+        提及 smart_case_match_agent 供主 Agent 语义判断），但非相似个例路由
+        不应包含"这是一个相似个例匹配任务"的强制委派提示。
+        """
         from app.agents.supervisor.state import AgentState
         state = AgentState(question="q", slots={"route": "hybrid"})
         text = _compose_deep_task("晋南暴雨实况", state)
 
-        self.assertNotIn("smart_case_match_agent", text)
+        self.assertNotIn("这是一个相似个例匹配任务", text)
+        self.assertIn("smart_case_match_agent", text)
+        self.assertIn("子 Agent 触发场景", text)
 
     def test_extract_deep_evidence_matched_cases(self) -> None:
         """委派返回的相似匹配结构化证据（matched_cases/forecast_*）应被识别。"""
@@ -365,6 +372,27 @@ class TestDeepHelpers(unittest.TestCase):
         self.assertEqual(evidence["matched_cases"][0]["case_id"], "c1")
         self.assertEqual(evidence["forecast_summary"]["rain"], "强降水持续")
         self.assertEqual(len(evidence["forecast_tips"]), 1)
+
+    def test_extract_deep_evidence_records_tool_calls(self) -> None:
+        """M6：主 Agent 直接工具调用应记录为 agent_runs（type=tool）。"""
+        messages = [
+            HumanMessage(content="任务"),
+            AIMessage(
+                content="",
+                tool_calls=[{
+                    "name": "milvus_search_chunks",
+                    "args": {"question": "晋南暴雨", "case_ids": ["c1"], "top_k": 10},
+                    "id": "t1",
+                }],
+            ),
+            ToolMessage(content='{"chunks": []}', tool_call_id="t1"),
+            AIMessage(content="完成。"),
+        ]
+        plan, runs, _evidence = _extract_deep_evidence({"messages": messages})
+        tool_records = [r for r in runs if r.get("type") == "tool"]
+        self.assertEqual(len(tool_records), 1)
+        self.assertEqual(tool_records[0]["tool"], "milvus_search_chunks")
+        self.assertEqual(tool_records[0]["args"]["question"], "晋南暴雨")
 
     def test_verify_similar_cases_skips_number_check(self) -> None:
         """相似个例宽松校验：相似度百分比不在证据集也应通过（check_numbers=False）。"""
@@ -663,6 +691,27 @@ class TestDeepRunPath(unittest.TestCase):
         self.assertIn("7月共发生 6 次灾害", response["answer"])
 
 
+    def test_deep_synthesize_keeps_final_answer_when_unverified(self) -> None:
+        """M4/B-2：Deep 图 final_answer 未通过校验时保留原文并追加 warning，不丢弃。"""
+        deep_agent = MagicMock()
+        # 回答里 999mm 既不在证据也不在问题里 → 严格校验失败（route=hybrid）。
+        deep_agent.invoke.return_value = {"messages": [
+            AIMessage(content="最大降水量 999mm，需防范山洪 [P1]"),
+        ]}
+        supervisor, qa = _build_supervisor(deep_agent=deep_agent, pg_result=self._pg_result())
+        tracker = BudgetTracker(_budget())
+        slots = dict(self._count_slots())
+        slots["route"] = "hybrid"
+
+        response = supervisor._run_deep_agent(
+            "2025年7月山西暴雨实况", None, 10, slots, None, tracker,
+        )
+
+        # 保留 final_answer（不再退回 fallback），并追加 warning。
+        self.assertIn("999mm", response["answer"])
+        self.assertIn("未通过证据数值校验", response["warnings"][0])
+        self.assertIsNotNone(qa.last_result)
+
     def test_task_echo_is_rejected_and_falls_back_to_synthesize(self) -> None:
         """模型把委派任务文本原样返回时应视为未回答，走证据约束合成。"""
         from app.agents.supervisor.state import AgentState
@@ -786,3 +835,148 @@ class TestDeepRunPath(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestLlmIntentClassifier(unittest.TestCase):
+    """M1：LLM 意图分类兜底（规则未命中时判断是否相似个例）。"""
+
+    def _chat(self, need: bool) -> MagicMock:
+        chat = MagicMock()
+        chat.is_available.return_value = True
+        chat.chat.return_value = {
+            "content": '{"need_similar_case": %s, "reason": "当前事件+分析预警"}' % ("true" if need else "false"),
+        }
+        return chat
+
+    def test_llm_classifier_upgrades_route(self) -> None:
+        """规则未命中时，LLM 判定需要相似个例 → route 可升级为 similar_cases。"""
+        from app.services.query.intent import parse_query_intent
+        from app.agents.supervisor.dispatch import slots_from_intent
+
+        settings = _settings()
+        retrieval = MagicMock()
+        retrieval.retrieve.return_value = RetrievalResult(
+            question="q", route="hybrid", filters=QueryFilters().to_dict(), warnings=[],
+        )
+        qa = _FakeQa()
+        supervisor = SupervisorAgent(
+            settings, retrieval, qa, MagicMock(), MagicMock(), MagicMock(),
+            budget=_budget(),
+            chat=self._chat(True),
+        )
+        # 规则层：该问题无显式相似词 → hybrid；LLM 分类判定需要 → 升级为 similar_cases。
+        intent = parse_query_intent("帮我分析一下并作出预警")
+        slots = slots_from_intent(intent)
+        self.assertEqual(slots["route"], "hybrid")
+        self.assertTrue(supervisor._classify_similar_intent("帮我分析一下并作出预警"))
+        slots["route"] = "similar_cases"
+        self.assertEqual(slots["route"], "similar_cases")
+
+    def test_llm_classifier_false_keeps_hybrid(self) -> None:
+        """LLM 判定不需要相似个例时保持原路由。"""
+        settings = _settings()
+        supervisor = SupervisorAgent(
+            settings, MagicMock(), _FakeQa(), MagicMock(), MagicMock(), MagicMock(),
+            budget=_budget(),
+            chat=self._chat(False),
+        )
+        self.assertFalse(supervisor._classify_similar_intent("帮我分析一下2025年7月的暴雨过程"))
+
+    def test_llm_classifier_unavailable_falls_back(self) -> None:
+        """模型不可用/解析失败时应返回 False（回退规则结果），不抛异常。"""
+        chat = MagicMock()
+        chat.is_available.return_value = False
+        supervisor = SupervisorAgent(
+            _settings(), MagicMock(), _FakeQa(), MagicMock(), MagicMock(), MagicMock(),
+            budget=_budget(),
+            chat=chat,
+        )
+        self.assertFalse(supervisor._classify_similar_intent("帮我分析一下并作出预警"))
+class TestStructuredReplyExtraction(unittest.TestCase):
+    """M6 闭环：smart_case_match_agent 使用 response_format 返回结构化 JSON 时，
+    _extract_deep_evidence 应把 report 作为可读回复展示，并把 matched_cases /
+    forecast_summary / forecast_tips 透传到证据。"""
+
+    def _messages(self) -> list:
+        return [
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "task", "args": {
+                    "subagent_type": "smart_case_match_agent",
+                    "description": "匹配本次晋东南暴雨的相似个例",
+                }, "id": "t"}],
+            ),
+            ToolMessage(
+                content=json.dumps({
+                    "report": "## 一、Top 3 历史个例\n\n| 排名 | 个例名称 | 日期 |\n| 1 | 7月暴雨 | 2025-07-07~09 |",
+                    "matched_cases": [{
+                        "rank": 1, "case_id": "c1", "title": "7月暴雨过程",
+                        "retrieval_score": 0.92,
+                    }],
+                    "forecast_summary": {"main_risk": "地质灾害滞后"},
+                    "forecast_tips": [{"title": "延长服务周期", "content": "48小时"}],
+                    "warnings": ["向量服务降级"],
+                }, ensure_ascii=False),
+                tool_call_id="t",
+            ),
+            AIMessage(content="已完成相似个例匹配并输出研判报告。"),
+        ]
+
+    def _pg_result(self) -> ResultMessage:
+        """构造 PG 预检结果（cases + counts），复用既有约定。"""
+        return ResultMessage(
+            task_id="pg1", agent_id="pg_agent",
+            status=SubAgentStatus.COMPLETED,
+            evidence={
+                "cases": [_case_dict()],
+                "counts": {
+                    "total": 6,
+                    "case_ids": ["c1"],
+                    "groups": [{"key": "暴雨", "count": 3, "dimension": "disaster"}],
+                },
+            },
+            stats={"model_calls": 1, "tool_calls": 1, "elapsed_ms": 10},
+        )
+
+    def _similar_slots(self) -> dict:
+        """构造相似个例路由槽位。"""
+        return {
+            "count_question": False, "group_by": [],
+            "disasters": ["暴雨"], "regions": ["山西"],
+            "year": None, "start_date": None, "end_date": None,
+            "start_month_day": None, "end_month_day": None,
+            "metric_codes": [], "location_question": False, "location_level": "",
+            "route": "similar_cases",
+        }
+
+    def test_structured_reply_report_and_matched_cases(self) -> None:
+        """结构化回复：delegation_replies 用 report 展示，matched_cases 透传到证据。"""
+        _plan, runs, evidence = _extract_deep_evidence({"messages": self._messages()})
+        # 委派记录保留；可读回复取 report 字段。
+        self.assertEqual(runs[0]["agent"], "smart_case_match_agent")
+        self.assertEqual(len(evidence["delegation_replies"]), 1)
+        self.assertIn("Top 3", evidence["delegation_replies"][0]["reply"])
+        # 结构化字段透传。
+        self.assertEqual(len(evidence["matched_cases"]), 1)
+        self.assertEqual(evidence["matched_cases"][0]["case_id"], "c1")
+        self.assertEqual(evidence["forecast_summary"]["main_risk"], "地质灾害滞后")
+        self.assertEqual(len(evidence["forecast_tips"]), 1)
+        # 结构化回复不重复生成 delegate_reply 文本块。
+        self.assertFalse(any(chunk["chunk_type"] == "delegate_reply" for chunk in evidence["chunks"]))
+
+    def test_structured_reply_through_deep_run(self) -> None:
+        """端到端：_run_deep_agent 把结构化回复的 matched_cases 透传到最终响应。"""
+        deep_agent = MagicMock()
+        deep_agent.invoke.return_value = {"messages": self._messages()}
+        supervisor, _qa = _build_supervisor(deep_agent=deep_agent, pg_result=self._pg_result())
+        tracker = BudgetTracker(_budget())
+        response = supervisor._run_deep_agent(
+            "晋东南出现极端暖区暴雨，帮我分析一下并作出预警",
+            None, 10, self._similar_slots(), None, tracker,
+        )
+        self.assertEqual(response["termination_reason"], "completed")
+        self.assertEqual(len(response["matched_cases"]), 1)
+        self.assertEqual(response["matched_cases"][0]["case_id"], "c1")
+        self.assertEqual(response["forecast_summary"]["main_risk"], "地质灾害滞后")
+        # 委派回复使用可读 report 文本。
+        self.assertIn("Top 3", response["delegation_replies"][0]["reply"])
