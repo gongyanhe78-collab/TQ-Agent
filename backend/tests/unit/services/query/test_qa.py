@@ -147,7 +147,8 @@ class TestQuestionAnswerFallback(unittest.TestCase):
         self.assertIn("没有出现在证据块中的编号禁止使用", chat.system_prompt)
         self.assertIn("不得把个例引用标成 [C]", chat.system_prompt)
         self.assertIn("本次仅为相似个例检索，没有文本块", chat.system_prompt)
-        self.assertIn("R1、P1", chat.system_prompt)
+        # 1a 修复：系统提示词不再枚举"可用引用编号只有 R1、P1…"，改为指向证据块标注。
+        self.assertIn("引用编号已在各证据块开头标注", chat.system_prompt)
         self.assertEqual(result["reference_cases"][0]["case_id"], "case-1")
         citation_ids = [item["citation_id"] for item in result["citations"]]
         self.assertIn("R1", citation_ids)
@@ -459,7 +460,9 @@ class TestSynthesizeVerificationGate(unittest.TestCase):
         response = agent.synthesize(_count_result(3))
         self.assertFalse(response["llm_used"])
         self.assertIn("共发生 3 次灾害", response["answer"])
-        self.assertIn("[P1]", response["answer"])
+        # 1a 修复：兜底清单不再用 [P1]~[Pn] 做列表标记，改为纯序号 + 个例名称。
+        self.assertNotIn("[P1]", response["answer"])
+        self.assertIn("1. 7月灾害过程1", response["answer"])
 
     def test_count_fallback_uses_counts_total_and_groups(self):
         """计数兜底以 counts.total 为准，并输出分组统计。"""

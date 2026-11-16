@@ -114,6 +114,8 @@ class TestQaEvidence(unittest.TestCase):
         self.assertIn("回答中的灾害次数/个例总数必须等于 6", prompt)
         # 修复：不再把 P1~Pn 范围字样暴露给模型，避免模型照抄成无意义列举。
         self.assertNotIn("P1~P6", prompt)
+        # 1a 修复：不得再给出"可用引用编号只有 P1、P2…"的枚举示范行。
+        self.assertNotIn("可用引用编号只有", prompt)
 
     def test_system_prompt_forbids_label_enumeration(self):
         """系统提示词必须禁止单独罗列/枚举引用编号（方案 B）。"""
@@ -121,6 +123,28 @@ class TestQaEvidence(unittest.TestCase):
         prompt = build_system_prompt(result, max_context_chunks=6)
         self.assertIn("禁止单独罗列或枚举引用编号", prompt)
         self.assertIn("列举多个个例时必须给出个例名称或日期", prompt)
+
+    def test_system_prompt_no_citation_enumeration_line(self):
+        """1a：系统提示词不得再给“可用引用编号只有…”枚举示范，改为指向证据块。"""
+        result = _result_with_images(case_count=6)
+        prompt = build_system_prompt(result, max_context_chunks=6)
+        self.assertNotIn("可用引用编号只有", prompt)
+        self.assertNotIn("P1、P2、P3、P4", prompt)
+        self.assertIn("引用编号已在各证据块开头标注", prompt)
+
+    def test_context_blocks_label_case_code_as_identifier(self):
+        """1b：case_code 必须标注为“个例编号”，避免模型脑补成“记录时间”。"""
+        result = _result_with_images(case_count=1, image_count=0)
+        blocks = build_context_blocks(result, max_context_chunks=6)
+        p_block = next(block for block in blocks if block.startswith("【P1】"))
+        self.assertIn("个例编号：2025-07-01", p_block)
+        self.assertIn("标题：7月灾害过程1", p_block)
+
+    def test_system_prompt_explains_case_code_is_identifier(self):
+        """1b：系统提示词应说明个例编号不是发生/记录时间。"""
+        result = _result_with_images(case_count=1, image_count=0)
+        prompt = build_system_prompt(result, max_context_chunks=6)
+        self.assertIn("只是个例标识编号，不是发生或记录时间", prompt)
 
     def test_structured_facts_empty_without_cases(self):
         """无候选个例时不注入数量事实。"""

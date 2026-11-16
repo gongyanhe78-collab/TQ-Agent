@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
-from app.services.query.intent import parse_query_intent
+from app.services.query.intent import has_explicit_similar_semantics, parse_query_intent
 from app.services.query.models import QueryFilters
 
 
@@ -234,3 +234,15 @@ class TestSimilarCaseImplicitRouting(unittest.TestCase):
         """纯历史时段分析（无当前事件描述）不应被组合规则误判，留待 LLM 兜底。"""
         intent = parse_query_intent("分析一下2025年7月晋北暴雨过程")
         self.assertEqual(intent.route, "hybrid")
+
+    def test_has_explicit_similar_semantics(self):
+        """显式相似触发词应判定 True，比较类与隐式分析/预警应判定 False。"""
+        self.assertTrue(has_explicit_similar_semantics("有没有类似2025-07的过程可参考"))
+        self.assertTrue(has_explicit_similar_semantics("晋东南暖区暴雨像哪几次"))
+        self.assertTrue(has_explicit_similar_semantics("找几个和2025年7月北部暴雨相似的个例"))
+        # 比较类词（对比/比较/异同）不算显式相似请求
+        self.assertFalse(has_explicit_similar_semantics("2025年1月和7月的灾害有什么差别"))
+        self.assertFalse(has_explicit_similar_semantics("2025年1月和7月对比一下"))
+        # 隐式"分析/预警"语义不算显式相似请求
+        self.assertFalse(has_explicit_similar_semantics("帮我分析一下2025年7月28日强对流天气过程"))
+        self.assertFalse(has_explicit_similar_semantics("昨日晋东南出现极端暖区暴雨，帮我分析一下并作出预警"))

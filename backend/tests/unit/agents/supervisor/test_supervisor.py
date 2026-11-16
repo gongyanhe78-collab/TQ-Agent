@@ -225,6 +225,68 @@ class TestSupervisorAgent(unittest.TestCase):
         self.assertIsInstance(captured["filters"], dict)
         self.assertEqual(captured["filters"]["disasters"], [])
 
+    def test_in_kb_process_downgraded_not_delegated_similar_match(self) -> None:
+        """3 修复：库内已有过程（带日期锚点且预检命中）应降级为库内分析，不委派相似个例匹配。
+
+        说明：LLM 兜底分类器把"分析一下7月28日强对流天气过程"误判为相似个例，
+        但 fast 预检 PG 精确命中库内个例（reference_cases 非空）且问题带日期锚点，
+        supervisor 应把 route 降级为 agent_loop，主 Agent 不再收到相似委派提示。
+        """
+        retrieval = MagicMock()
+        target = _case("介休樊王")  # 2025-07-28~31 高温个例（库内已有）
+        similar_other = CaseEvidence(
+            case_id="c-similar-2021",
+            case_code="2021-07-10",
+            title="2021年7月相似高温过程",
+            start_date=date(2021, 7, 10),
+            end_date=date(2021, 7, 12),
+            disasters=("高温",),
+            regions=("山西",),
+        )
+        retrieval.retrieve.return_value = RetrievalResult(
+            question="q",
+            route="similar_cases",
+            filters=QueryFilters().to_dict(),
+            reference_cases=[target],
+            cases=[similar_other],
+        )
+        qa = _FakeQa()
+        pg_agent = MagicMock()
+        milvus_agent = MagicMock()
+        object_agent = MagicMock()
+        object_agent.run.return_value = ResultMessage(
+            task_id="t", agent_id="object_agent",
+            status=SubAgentStatus.COMPLETED,
+            evidence={"images": []},
+            stats={"model_calls": 0, "tool_calls": 1, "elapsed_ms": 5},
+        )
+        deep_agent = MagicMock()
+        deep_agent.invoke.return_value = {"messages": [AIMessage(content="库内分析完成。")]}
+        supervisor = SupervisorAgent(
+            _settings(), retrieval, qa, pg_agent, milvus_agent, object_agent,
+            budget=AgentBudget(max_seconds=60, max_steps=4, max_model_calls=5),
+            deep_agent=deep_agent,
+        )
+        # 模拟 LLM 兜底分类器误判：分析类问题被升级为相似个例路由。
+        supervisor._classify_similar_intent = MagicMock(return_value=True)
+        response = supervisor.answer("帮我分析一下2025年7月28日强对流天气过程")
+
+        self.assertEqual(response["termination_reason"], "completed")
+        # 库内存在性门禁生效：route 降级为 agent_loop，记录降级来源。
+        self.assertEqual(response["slots"]["route"], "agent_loop")
+        self.assertEqual(response["slots"]["similar_intent_source"], "in_kb_downgraded")
+        # 主 Agent 不应委派 smart_case_match_agent。
+        delegate_records = [
+            r for r in response["agent_runs"] if r.get("type") == "delegate"
+        ]
+        self.assertFalse(
+            any(r.get("agent") == "smart_case_match_agent" for r in delegate_records)
+        )
+        # 相似候选（cases）不应污染库内分析证据：仅保留预检命中的库内个例。
+        case_ids = [c["case_id"] for c in response["cases"]]
+        self.assertIn(target.case_id, case_ids)
+        self.assertNotIn(similar_other.case_id, case_ids)
+
     def test_city_level_with_station_location_upgrades_to_agent_loop(self) -> None:
         """市级问句即使指标带站点 location 也须升级 Agent 循环获取市级信息。"""
         pg_result = ResultMessage(

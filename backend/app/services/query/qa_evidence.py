@@ -17,6 +17,8 @@ SYSTEM_PROMPT = """你是山西省气象灾害个例分析助手。
 每个事实后必须给出证据编号；没有证据时明确说明无法回答。
 禁止单独罗列或枚举引用编号（如“P1、P2、P3”）；引用编号只能紧跟具体事实后使用；
 列举多个个例时必须给出个例名称或日期，不得只写 P1、P2 等编号。
+证据块中的“个例编号”（形如 2025-07-04）只是个例标识编号，不是发生或记录时间；
+个例的实际发生/起止时间以个例标题与 start_date/end_date 为准。
 结构化字段与文本冲突时，以文本原文为准并指出差异。
 回答使用中文，先给结论，再给依据。"""
 
@@ -31,7 +33,7 @@ def build_context_blocks(
     blocks: list[str] = []
     for index, case in enumerate(result.reference_cases[:1], start=1):
         blocks.append(
-            f"【R{index}】相似参照个例｜{case.case_code}｜{case.title}\n"
+            f"【R{index}】相似参照个例｜个例编号：{case.case_code}｜标题：{case.title}\n"
             f"灾种：{'、'.join(case.disasters) or '无'}；"
             f"区域：{'、'.join(case.regions) or '无'}\n"
             f"指标：{metric_summary(case) or '无'}"
@@ -42,7 +44,7 @@ def build_context_blocks(
             for item in case.warnings[:4]
         )
         blocks.append(
-            f"【P{index}】{case.case_code}｜{case.title}\n"
+            f"【P{index}】个例编号：{case.case_code}｜标题：{case.title}\n"
             f"灾种：{'、'.join(case.disasters) or '无'}；"
             f"区域：{'、'.join(case.regions) or '无'}\n"
             f"指标：{metric_summary(case) or '无'}\n"
@@ -51,7 +53,7 @@ def build_context_blocks(
     for index, chunk in enumerate(result.chunks[:max_context_chunks], start=1):
         blocks.append(
             f"【C{index}】标题：{chunk.title}\n"
-            f"个例：{chunk.case_code}\n内容：{chunk.text}"
+            f"个例编号：{chunk.case_code}\n内容：{chunk.text}"
         )
     for index, image in enumerate(result.images[:8], start=1):
         blocks.append(
@@ -73,13 +75,15 @@ def build_system_prompt(
         prompt += "\n" + facts
     if result.route == "similar_cases" and not result.chunks:
         prompt += "\n本次仅为相似个例检索，没有文本块，不得输出任何 [C] 引用。"
-    citations = build_citations(result, max_context_chunks)
-    citation_ids = [str(item["citation_id"]) for item in citations]
-    prompt += f"\n本次可用引用编号只有：{'、'.join(citation_ids) or '无'}。"
+    prompt += (
+        "\n引用编号已在各证据块开头标注（如【P1】【C1】），"
+        "回答时只许使用证据块中实际出现的编号，禁止编造编号；"
+        "引用编号必须紧跟具体事实后使用，禁止把编号单独罗列或连写成一串。"
+    )
     if retry:
         prompt += (
             "\n上一次回答使用了不存在的引用编号或缺少引用。"
-            "请只使用本次列出的引用编号重新回答，不得解释重试过程。"
+            "请只使用证据块中出现的引用编号重新回答，不得解释重试过程。"
         )
     return prompt
 

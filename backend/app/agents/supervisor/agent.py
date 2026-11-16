@@ -39,7 +39,11 @@ from app.core.langfuse import (
     set_trace_tags,
     update_observation,
 )
-from app.services.query.intent import has_implicit_similar_signal, parse_query_intent
+from app.services.query.intent import (
+    has_explicit_similar_semantics,
+    has_implicit_similar_signal,
+    parse_query_intent,
+)
 from app.services.query.relevance import classify_kb_relevance
 from app.services.query.models import CountEvidence, CountGroup, RetrievalResult
 from app.services.query.qa import QuestionAnswerAgent, verify_answer_against_evidence
@@ -532,6 +536,39 @@ class SupervisorAgent:
             except Exception as exc:
                 slots["fast_path_error"] = f"{type(exc).__name__}: {exc}"
         if fast is not None:
+            # 3 修复：相似个例"库内存在性"门禁。相似个例匹配只服务于
+            # "不在知识库中的当前/新灾害过程"；若用户给了具体日期/年份锚点
+            # 且预检 PG 精确命中库内个例（reference_cases 非空），说明描述的是
+            # 库内已有过程，降级为普通库内分析，不委派相似个例匹配。
+            if (
+                slots.get("route") == "similar_cases"
+                and not has_explicit_similar_semantics(question)
+                and (
+                    slots.get("year")
+                    or slots.get("start_date")
+                    or slots.get("end_date")
+                    or slots.get("start_month_day")
+                )
+                and fast.reference_cases
+            ):
+                slots["route"] = "agent_loop"
+                slots["similar_intent_source"] = "in_kb_downgraded"
+                slots["similar_downgrade_reason"] = (
+                    "预检已命中知识库个例（含具体日期/年份锚点），"
+                    "转为库内分析，不触发相似个例匹配"
+                )
+                # 以预检命中的库内个例（reference_cases）作为目标证据，
+                # 丢弃相似候选（cases），避免相似结果污染库内分析。
+                fast = RetrievalResult(
+                    question=fast.question,
+                    route="agent_loop",
+                    filters=fast.filters,
+                    reference_cases=[],
+                    cases=list(fast.reference_cases),
+                    chunks=list(fast.chunks),
+                    images=list(fast.images),
+                    warnings=list(fast.warnings),
+                )
             try:
                 tracker.check()
             except BudgetTermination as exc:
@@ -1133,6 +1170,10 @@ class SupervisorAgent:
             "- 用户问“像历史上的哪次/有没有类似过程/相似个例参考/怎么做预报”。\n"
             "判定为不需要(false)的场景：\n"
             "- 只问历史统计/计数（几次、多少）；\n"
+            "- 用户询问/分析的是知识库中已有的具体个例（问题含具体历史日期、"
+            "库内过程名称，或指代上一轮已定位的个例）→ 返回 false；\n"
+            "- 用户只要求分析某次已知历史过程（如“分析一下7月28日强对流天气过程”），"
+            "没有给出当前灾害实况描述 → 返回 false；\n"
             "- 只问某个历史时段/个例的实况细节；\n"
             "- 普通知识问答。\n"
             "只输出 JSON，不要输出其他内容："
@@ -1638,10 +1679,13 @@ def _compose_similar_case_hint(slots: dict[str, Any]) -> str:
 
 _SUBAGENT_TRIGGER_GUIDE = (
     "【子 Agent 触发场景】\n"
-    "- smart_case_match_agent：用户给出一个【当前/新发生的灾害过程】"
-    "（实况/环流/强度描述，可能不在知识库时间范围内）并要求分析、预警、预报、"
-    "预判或历史参考时，必须委派 smart_case_match_agent 去历史个例库匹配 top3 相似个例"
-    "做参考研判；不要用 milvus_search_chunks / pg_find_cases 自行罗列替代。\n"
+    "- smart_case_match_agent：仅当知识库预检未命中——用户描述的是"
+    "【不在库中的当前/新发生灾害过程】（实况/环流/强度描述，问题无具体库内日期锚点）"
+    "并要求分析、预警、预报、预判或历史参考时，才委派 smart_case_match_agent "
+    "去历史个例库匹配 top3 相似个例做参考研判；若预检已命中库内个例"
+    "（如“分析一下7月28日强对流天气过程”这类库内已有过程），直接做库内分析，"
+    "不要调用 smart_case_match_agent，也不要用 milvus_search_chunks / pg_find_cases "
+    "自行罗列替代。\n"
     "- pg_agent / milvus_agent / object_agent：结构化检索、原文检索、图件装配。"
 )
 

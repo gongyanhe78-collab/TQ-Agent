@@ -342,6 +342,26 @@ class TestDeepHelpers(unittest.TestCase):
         self.assertIn("smart_case_match_agent", text)
         self.assertIn("子 Agent 触发场景", text)
 
+    def test_compose_deep_task_in_kb_downgrade_no_similar_hint(self) -> None:
+        """3 修复：库内降级（route=agent_loop + similar_downgrade_reason）的任务文本
+        不应含强制相似委派提示，且触发指南应注明"仅当预检未命中才委派"。"""
+        from app.agents.supervisor.state import AgentState
+        state = AgentState(
+            question="q",
+            slots={
+                "route": "agent_loop",
+                "similar_intent_source": "in_kb_downgraded",
+                "similar_downgrade_reason": "预检已命中知识库个例",
+            },
+        )
+        text = _compose_deep_task("帮我分析一下7月28日强对流天气过程", state)
+
+        self.assertNotIn("这是一个相似个例匹配任务", text)
+        self.assertIn("子 Agent 触发场景", text)
+        # 收紧后的触发指南：只有"不在库中"的新过程才允许委派 smart_case_match_agent。
+        self.assertIn("不在库中的当前/新发生灾害过程", text)
+        self.assertIn("不要调用 smart_case_match_agent", text)
+
     def test_extract_deep_evidence_matched_cases(self) -> None:
         """委派返回的相似匹配结构化证据（matched_cases/forecast_*）应被识别。"""
         messages = [

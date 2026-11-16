@@ -356,7 +356,9 @@ class QuestionAnswerAgent:
                         f"（{case.start_date.isoformat()}"
                         f"~{case.end_date.isoformat() if case.end_date else ''}）"
                     )
-                lines.append(f"[P{index}] {case.title}{date_range}")
+                # 1a 修复：兜底清单不再用 [P1]~[Pn] 做列表标记（用户页面仍回显 P 编号），
+                # 改为纯序号 + 个例名称/日期，引用编号只跟在具体事实后。
+                lines.append(f"{index}. {case.title}{date_range}")
             lines.append("以上为 PostgreSQL 结构化个例统计，未使用模型扩写。")
             return "\n".join(lines)
         if not result.chunks:

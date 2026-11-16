@@ -38,6 +38,11 @@ _SIMILAR_TERMS = (
     "像哪", "像什么", "像不像", "像历史上", "有没有类似过程", "有没有相似过程",
     "类似过程", "相似过程", "历史类似", "重演",
 )
+# 显式"相似个例"请求触发词：不含比较类词（比较/对比/异同）。比较/对比类问题
+# 属于库内分析/拆解，由 supervisor 的库内存在性门禁降级处理，不应视为相似个例请求。
+_EXPLICIT_SIMILAR_TERMS = tuple(
+    term for term in _SIMILAR_TERMS if term not in ("比较", "对比", "异同")
+)
 # 当前灾害过程描述信号：描述"现在/刚刚发生的实况"（隐式相似个例语义的一部分）。
 _CURRENT_EVENT_TERMS = (
     "昨日", "今日", "昨夜", "今晨", "夜间", "白天", "凌晨",
@@ -107,6 +112,20 @@ def _is_similar_case_intent(text: str, count_question: bool) -> bool:
     has_event = any(term in text for term in _CURRENT_EVENT_TERMS)
     has_action = any(term in text for term in _ANALYSIS_ACTION_TERMS)
     return has_event and has_action
+
+
+def has_explicit_similar_semantics(text: str) -> bool:
+    """是否含显式"相似个例"请求语义（相似/类似/像哪次/重演等）。
+
+    注意：比较类词（比较/对比/异同）不算显式相似请求；比较问题应走库内
+    分析/拆解，而不是相似个例匹配。
+
+    参数说明：
+        text: 用户问题文本。
+    返回：
+        命中显式相似触发词返回 True；仅含"分析/预警"等隐式信号返回 False。
+    """
+    return any(term in text for term in _EXPLICIT_SIMILAR_TERMS)
 
 
 def has_implicit_similar_signal(text: str) -> bool:
