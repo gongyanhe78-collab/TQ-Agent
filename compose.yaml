@@ -13,6 +13,50 @@
 #    （阿里云源对该仓库 403、daocloud blob EOF），拉取后已打标准 tag，勿再单独 docker run。
 name: risk-master-rebuild
 
+# ===== 后端容器公共环境变量（api / migrate 共用）=====
+# 容器内通过服务名访问基础设施（postgres/milvus/seaweedfs/redis/langfuse-web），
+# 密钥与模型配置沿用 .env 的取值（compose 自动读取根目录 .env）。
+x-backend-environment: &backend-environment
+  TZ: ${TZ:-Asia/Shanghai}
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: "5432"
+  POSTGRES_USER: ${POSTGRES_USER:-risk}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-risk_password}
+  POSTGRES_DB: ${POSTGRES_DB:-risk}
+  DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-risk}:${POSTGRES_PASSWORD:-risk_password}@postgres:5432/${POSTGRES_DB:-risk}
+  MILVUS_URI: http://milvus:19530
+  MILVUS_TOKEN: ${MILVUS_TOKEN:-}
+  MILVUS_DATABASE: ${MILVUS_DATABASE:-default}
+  MINIO_ENDPOINT: http://seaweedfs:9000
+  MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-risk_minio}
+  MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-risk_minio_secret}
+  MINIO_SECURE: "false"
+  # 预签名图片 URL 需要浏览器可访问，默认用宿主 127.0.0.1:9000（SeaweedFS 已发布该端口）。
+  MINIO_PUBLIC_ENDPOINT: ${MINIO_PUBLIC_ENDPOINT:-http://127.0.0.1:9000}
+  MINIO_PUBLIC_SECURE: "false"
+  REDIS_URL: redis://redis:6379/0
+  DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
+  DASHSCOPE_BASE_URL: ${DASHSCOPE_BASE_URL:-}
+  DASHSCOPE_CHAT_MODEL: ${DASHSCOPE_CHAT_MODEL:-qwen3.7-flash}
+  DASHSCOPE_SUPERVISOR_MODEL: ${DASHSCOPE_SUPERVISOR_MODEL:-qwen3.8-flash}
+  DASHSCOPE_EMBEDDING_MODEL: ${DASHSCOPE_EMBEDDING_MODEL:-text-embedding-v4}
+  DASHSCOPE_RERANK_MODEL: ${DASHSCOPE_RERANK_MODEL:-}
+  DASHSCOPE_RERANK_ENDPOINT: ${DASHSCOPE_RERANK_ENDPOINT:-}
+  RERANK_ENABLED: ${RERANK_ENABLED:-true}
+  LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+  LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+  LANGFUSE_HOST: http://langfuse-web:3000
+  LANGFUSE_ENABLED: ${LANGFUSE_ENABLED:-true}
+  AUTH_ENABLED: ${AUTH_ENABLED:-true}
+  AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-change-me-in-production}
+  AUTH_COOKIE_SECURE: "false"
+  AUTH_COOKIE_SAMESITE: lax
+  WEB_SEARCH_ENABLED: ${WEB_SEARCH_ENABLED:-false}
+
+x-backend-build: &backend-build
+  context: .
+  dockerfile: docker/backend.Dockerfile
+
 services:
   # PostgreSQL：结构化事实库（唯一权威）
   postgres:
@@ -256,6 +300,63 @@ services:
         condition: service_started
       seaweedfs:
         condition: service_started
+    restart: unless-stopped
+    networks:
+      - risk-stack
+  # ===== 应用服务：迁移 / 后端 API / 前端（镜像统一在本 compose 管理）=====
+  # 一次性迁移容器：先升级数据库结构，成功后 api 才启动。
+  migrate:
+    build: *backend-build
+    command: ["python", "/app/docker/migrate_entrypoint.py"]
+    environment:
+      <<: *backend-environment
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+    networks:
+      - risk-stack
+
+  # 后端 API：SSE 问答 / 认证 / 会话 / 记忆 / 相似个例。
+  api:
+    build: *backend-build
+    environment:
+      <<: *backend-environment
+    ports:
+      - "${API_PORT:-8000}:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      milvus:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      seaweedfs:
+        condition: service_started
+      langfuse-web:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 45s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - risk-stack
+
+  # 前端：Nginx 静态托管 + /api 同源反向代理（浏览器访问 http://localhost:8080）。
+  frontend:
+    build:
+      context: .
+      dockerfile: docker/frontend.Dockerfile
+    ports:
+      - "${FRONTEND_PORT:-8080}:80"
+    depends_on:
+      api:
+        condition: service_healthy
     restart: unless-stopped
     networks:
       - risk-stack

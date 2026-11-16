@@ -1,0 +1,29 @@
+# 重建版后端运行时镜像（risk-master-rebuild 的 api / migrate 服务使用本镜像构建）。
+# 基础镜像固定版本，统一由 compose.yaml 管理；不在容器外单独 docker run。
+FROM public.ecr.aws/docker/library/python:3.12-slim-bookworm
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONUTF8=1 \
+    PYTHONPATH=/app/backend \
+    TZ=Asia/Shanghai
+
+WORKDIR /app
+
+# 先复制依赖清单，利用 Docker 层缓存避免依赖变更时重复安装。
+COPY requirements.txt ./
+RUN python -m pip install --no-cache-dir -r requirements.txt
+
+# 只复制运行期需要的目录：backend（含 app / migrations / alembic.ini）与 docker（迁移入口）。
+COPY backend ./backend
+COPY docker ./docker
+
+WORKDIR /app/backend
+
+EXPOSE 8000
+
+# 健康检查使用 Python 标准库，避免额外安装 curl。
+HEALTHCHECK --interval=30s --timeout=5s --start-period=45s --retries=5 \
+    CMD python -c "import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).status == 200 else 1)"
+
+CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
