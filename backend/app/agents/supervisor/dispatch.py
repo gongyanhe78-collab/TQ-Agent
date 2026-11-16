@@ -124,6 +124,8 @@ def slots_from_intent(intent: Any) -> dict[str, Any]:
         "comparison_end_date": comparison.end_date.isoformat() if comparison and comparison.end_date else None,
         "comparison_start_month_day": comparison.start_month_day if comparison else None,
         "comparison_end_month_day": comparison.end_month_day if comparison else None,
+        "cross_turn_ref": bool(intent.cross_turn_ref),
+        "memory_case_refs": list(intent.memory_case_refs),
     }
 
 def _filters_to_payload(

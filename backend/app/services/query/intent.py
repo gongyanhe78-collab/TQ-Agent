@@ -126,6 +126,7 @@ def parse_query_intent(
     question: str,
     explicit_filters: QueryFilters | None = None,
     top_k: int = 10,
+    memory: dict | None = None,
 ) -> QueryIntent:
     """从中文自然语言问题解析灾种、区域、时间和指标条件。
 
@@ -134,6 +135,8 @@ def parse_query_intent(
         explicit_filters: API 调用方显式传入的结构化条件；
             先做契约清洗，再与文本推断合并（显式优先、文本补缺）。
         top_k: 默认候选证据数。
+        memory: 会话短期记忆注入包；非空时用于识别跨轮指代（如「这8次/上述个例」），
+            并把上一轮可用个例引用带入本轮规划。
     返回：
         QueryIntent；无法识别的条件保持为空，交由向量检索处理。
     """
@@ -176,6 +179,7 @@ def parse_query_intent(
         term in normalized for term in _STAT_TERMS
     ):
         route = "structured_cases"
+    cross_turn_ref, memory_case_refs = _resolve_cross_turn_ref(normalized, memory)
     return QueryIntent(
         question=question,
         filters=filters,
@@ -188,7 +192,45 @@ def parse_query_intent(
         metric_codes=filters.metric_codes,
         comparison_filters=comparison_filters,
         multi_target=multi_target,
+        cross_turn_ref=cross_turn_ref,
+        memory_case_refs=memory_case_refs,
     )
+
+
+def _resolve_cross_turn_ref(
+    normalized: str,
+    memory: dict | None,
+) -> tuple[bool, tuple[dict, ...]]:
+    """识别跨轮指代并携带上一轮可用个例引用。
+
+    判定规则（保守，避免误伤新问题）：
+        1. 含指代信号词（这/这些/上述/刚才/上一轮/上面的/那些）且同时含
+           数量或个例语义词（次/个/条/个例/灾害/过程）；
+        2. 或含「分别描述/逐条/逐个」等要求逐条展开的动词；
+        命中且记忆包提供可用个例引用时返回 True 与引用列表。
+
+    参数说明：
+        normalized: 已归一化的问题文本。
+        memory: 会话短期记忆注入包（含 available_case_refs/previous_turn）。
+    返回：
+        (是否跨轮指代, 可用个例引用列表)。
+    """
+    refs = tuple(
+        item
+        for item in (memory or {}).get("available_case_refs") or []
+        if isinstance(item, dict) and (item.get("case_id") or "").strip()
+    )
+    if not refs:
+        return False, ()
+    ref_terms = ("这", "这些", "上述", "刚才", "上一轮", "上面", "那些")
+    entity_terms = ("次", "个", "条", "个例", "灾害", "过程")
+    expand_terms = ("分别描述", "逐条", "逐个", "逐一", "详细说明", "展开")
+    has_ref = any(term in normalized for term in ref_terms)
+    has_entity = any(term in normalized for term in entity_terms)
+    has_expand = any(term in normalized for term in expand_terms)
+    if (has_ref and has_entity) or has_expand:
+        return True, refs
+    return False, ()
 
 
 def _infer_group_by(text: str) -> tuple[str, ...]:

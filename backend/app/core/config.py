@@ -140,6 +140,9 @@ class Settings:
     redis_url: str
     memory_flush_idle_seconds: int
     memory_flush_batch_size: int
+    memory_token_budget: int
+    memory_reserve_ratio: float
+    memory_recent_turn_limit: int
 
     @classmethod
     def from_env(cls, dotenv_path: Path | None = PROJECT_ROOT / ".env") -> "Settings":
@@ -259,6 +262,9 @@ class Settings:
             redis_url=_env_value("REDIS_URL", "redis://localhost:6379/0"),
             memory_flush_idle_seconds=_env_int("MEMORY_FLUSH_IDLE_SECONDS", 300),
             memory_flush_batch_size=_env_int("MEMORY_FLUSH_BATCH_SIZE", 20),
+            memory_token_budget=_env_int("MEMORY_TOKEN_BUDGET", 6000),
+            memory_reserve_ratio=_env_float("MEMORY_RESERVE_RATIO", 0.30),
+            memory_recent_turn_limit=_env_int("MEMORY_RECENT_TURN_LIMIT", 6),
         )
 
     @property

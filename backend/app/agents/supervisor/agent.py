@@ -164,6 +164,7 @@ class SupervisorAgent:
         deep_agent: Any | None = None,
         chat: Any | None = None,
         session_persistence: Any | None = None,
+        conversation_memory: Any | None = None,
     ) -> None:
         self.settings = settings
         self.retrieval = retrieval
@@ -178,6 +179,8 @@ class SupervisorAgent:
         self.chat = chat
         # P2 会话持久化：Redis 写缓冲 + 异步 flush PG；None 表示不落库。
         self.session_persistence = session_persistence
+        # P3 短期记忆：按 user_id 构造 ConversationMemoryManager 的工厂；None 表示不启用。
+        self.conversation_memory = conversation_memory
 
     def answer(
         self,
@@ -211,6 +214,16 @@ class SupervisorAgent:
             set_request_id(request_id)
         # P2：解析会话归属（校验/创建），并把用户消息写入写缓冲。
         resolved_session_id = self._resolve_session(session_id, user_id, question)
+        # P3：读取会话短期记忆包（Redis 优先、PG 回源；异常降级为空包）。
+        memory_packet: dict[str, Any] = {}
+        if resolved_session_id and self.conversation_memory is not None:
+            try:
+                memory_packet = (
+                    self.conversation_memory(str(user_id)).build_context(resolved_session_id)
+                    or {}
+                )
+            except Exception as exc:  # noqa: BLE001 - 记忆读取失败不阻塞问答
+                LOGGER.warning("[memory] 读取会话记忆失败: %s", exc)
         if resolved_session_id and self.session_persistence is not None:
             try:
                 self.session_persistence.pending_message(
@@ -229,7 +242,8 @@ class SupervisorAgent:
         ) as root:
             try:
                 response = self._answer_impl(
-                    question, filters, top_k, on_event=on_event, on_delta=on_delta
+                    question, filters, top_k, on_event=on_event, on_delta=on_delta,
+                    memory_packet=memory_packet,
                 )
             except Exception as exc:
                 update_observation(
@@ -258,13 +272,22 @@ class SupervisorAgent:
                 tags.append(f"user:{user_id}")
                 set_trace_tags(tags)
         # P2：回答结束后落 assistant 消息 + agent_run 记录（异常隔离）。
+        run_id = ""
         if resolved_session_id and self.session_persistence is not None:
             try:
-                self._persist_turn(
+                run_id = self._persist_turn(
                     resolved_session_id, user_id, question, request_id, response
                 )
             except Exception as exc:  # noqa: BLE001 - 持久化失败不阻塞回答
                 LOGGER.warning("[session] 回答落库失败: %s", exc)
+        # P3：把本轮问答写入会话短期记忆，供下一轮「这8次」类指代使用。
+        if resolved_session_id and self.conversation_memory is not None:
+            try:
+                self._persist_memory(
+                    resolved_session_id, user_id, question, run_id, response
+                )
+            except Exception as exc:  # noqa: BLE001 - 记忆写入失败不阻塞回答
+                LOGGER.warning("[memory] 写入会话记忆失败: %s", exc)
         response["session_id"] = resolved_session_id
         return response
 
@@ -349,6 +372,56 @@ class SupervisorAgent:
             metadata=metadata,
         )
         self.session_persistence.schedule_flush(user_id, session_id)
+        return run_id
+
+    def _persist_memory(
+        self,
+        session_id: str,
+        user_id: str,
+        question: str,
+        run_id: str,
+        response: dict[str, Any],
+    ) -> None:
+        """把本轮问答写入会话短期记忆（case_refs 独立保留，支持跨轮指代）。
+
+        参数说明：
+            session_id: 会话编号。
+            user_id: 当前用户编号。
+            question: 用户问题。
+            run_id: 本轮运行记录编号（幂等去重用）。
+            response: _answer_impl 的完整响应字典。
+        """
+        turn = {
+            "question": question,
+            "answer": response.get("answer") or "",
+            "agent_type": "supervisor",
+            "intent": response.get("route") or "",
+            "retrieval_mode": response.get("route") or "",
+            "case_refs": self._extract_memory_case_refs(response),
+            "conditions": {},
+            "run_id": run_id,
+        }
+        self.conversation_memory(str(user_id)).refresh(session_id, turn)
+
+    def _extract_memory_case_refs(self, response: dict[str, Any]) -> list[dict[str, Any]]:
+        """从响应中提取去重后的个例引用（cases 与 matched_cases 合并）。
+
+        参数说明：
+            response: _answer_impl 的完整响应字典。
+        返回：
+            个例引用列表（case_id/title/date_range/disaster_types/…）。
+        """
+        items: list[Any] = []
+        items.extend(response.get("cases") or [])
+        items.extend(response.get("matched_cases") or [])
+        refs: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for item in items:
+            ref = _case_ref_dict(item)
+            if ref and ref.get("case_id") not in seen:
+                seen.add(ref["case_id"])
+                refs.append(ref)
+        return refs
 
     def _answer_impl(
         self,
@@ -357,6 +430,7 @@ class SupervisorAgent:
         top_k: int = 10,
         on_event: Any | None = None,
         on_delta: Any | None = None,
+        memory_packet: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """执行一次 Supervisor 调度的问答（不建 trace，供 answer 包装调用）。
 
@@ -390,8 +464,16 @@ class SupervisorAgent:
             })
         if decision.verdict == "unrelated" and self.settings.web_search_enabled:
             return self._answer_general(question, decision, tracker)
-        intent = parse_query_intent(question, explicit_filters=filters, top_k=top_k)
+        intent = parse_query_intent(
+            question,
+            explicit_filters=filters,
+            top_k=top_k,
+            memory=memory_packet or None,
+        )
         slots = slots_from_intent(intent)
+        # P3：把记忆包挂到槽位上，供 _compose_deep_task 渲染「历史上下文」段。
+        if memory_packet:
+            slots["memory_packet"] = memory_packet
         # M1：规则层未判定相似个例、但问题含隐式研判信号（实况描述/分析/预警等）时，
         # 用 LLM 意图分类兜底，让"当前灾害实况 + 帮我分析并作出预警"类问题进入相似个例管线。
         if slots.get("route") != "similar_cases" and has_implicit_similar_signal(question):
@@ -1265,6 +1347,39 @@ def _compact_done_payload(response: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
+def _case_ref_dict(item: Any) -> dict[str, Any] | None:
+    """把个例（dict 或带属性的对象）转成记忆引用最小字段；无效返回 None。
+
+    参数说明：
+        item: 响应中的 cases/matched_cases 元素。
+    返回：
+        含 case_id/title/date_range/disaster_types/… 的引用字典。
+    """
+    if isinstance(item, dict):
+        case_id = str(item.get("case_id") or item.get("id") or "").strip()
+        if not case_id:
+            return None
+        return {
+            "case_id": case_id,
+            "title": str(item.get("title") or item.get("case_title") or ""),
+            "date_range": str(item.get("date_range") or ""),
+            "disaster_types": [str(v) for v in (item.get("disaster_types") or [])],
+            "affected_areas": [str(v) for v in (item.get("affected_areas") or [])],
+            "source_pdf": str(item.get("source_pdf") or ""),
+        }
+    case_id = str(getattr(item, "case_id", "") or "").strip()
+    if not case_id:
+        return None
+    return {
+        "case_id": case_id,
+        "title": str(getattr(item, "title", "") or getattr(item, "case_title", "") or ""),
+        "date_range": str(getattr(item, "date_range", "") or ""),
+        "disaster_types": [str(v) for v in (getattr(item, "disaster_types", None) or [])],
+        "affected_areas": [str(v) for v in (getattr(item, "affected_areas", None) or [])],
+        "source_pdf": str(getattr(item, "source_pdf", "") or ""),
+    }
+
+
 def _compact_case(case: dict[str, Any]) -> dict[str, Any]:
     """裁剪个例字典：score 为空不输出，指标/预警空字段不输出。
 
@@ -1504,6 +1619,30 @@ def _compose_deep_task(question: str, state: AgentState) -> str:
     if case_ids:
         lines.append(f"个例白名单 case_ids：{','.join(case_ids)}")
         lines.append("需要原文站点级细节时，请把上述 case_ids 白名单传给 milvus_search_chunks。")
+    # P3：注入会话短期记忆（上一轮问答 + 可用个例），支持「这8次」类跨轮指代。
+    memory_packet = state.slots.get("memory_packet") or {}
+    previous_turn = memory_packet.get("previous_turn") or {}
+    available_refs = memory_packet.get("available_case_refs") or []
+    if previous_turn or available_refs:
+        lines.append("")
+        lines.append("【历史上下文（上一轮会话记忆）】")
+        if previous_turn.get("question"):
+            lines.append(f"上一轮问题：{previous_turn.get('question')}")
+        if previous_turn.get("answer_summary"):
+            lines.append(f"上一轮结论：{previous_turn.get('answer_summary')}")
+        if available_refs:
+            lines.append("上一轮已定位个例：")
+            for ref in available_refs[:20]:
+                title = ref.get("title") or ref.get("case_id") or ""
+                date_range = ref.get("date_range") or ""
+                lines.append(f"- {title}{'（' + date_range + '）' if date_range else ''}")
+            case_ids = ",".join(ref.get("case_id") or "" for ref in available_refs[:40])
+            lines.append(f"个例白名单 case_ids：{case_ids}")
+            lines.append(
+                "若用户指代这些个例（如「这8次/上述个例」），"
+                "请直接复用上述 case_ids 取详情，不要重新全库检索。"
+            )
+        lines.append("")
     # M1：无论 route 是否 similar_cases，都注入子 Agent 触发场景说明，
     # 把"是否需要相似个例参考"的判断权交给主 Agent（不依赖硬编码关键词）。
     lines.append("")

@@ -102,6 +102,10 @@ class QueryIntent:
     metric_codes: tuple[str, ...] = ()
     comparison_filters: QueryFilters | None = None
     multi_target: bool = False
+    # P3 短期记忆：跨轮指代（如「这8次/上述个例」）命中时置 True，
+    # 并把上一轮可用个例引用带入本轮规划（memory_case_refs）。
+    cross_turn_ref: bool = False
+    memory_case_refs: tuple[dict, ...] = ()
 
 
 @dataclass(frozen=True)

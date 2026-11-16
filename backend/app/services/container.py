@@ -32,7 +32,7 @@ class ServiceContainer:
         session_store_for: 按 user_id 构造会话仓储的工厂函数。
         session_persistence: 会话写缓冲与异步落库（Redis pending + PG）。
         memory_service_for: 按 user_id 构造长期记忆服务的工厂函数（P4）。
-        conversation_memory: 会话内短期记忆管理器（P3）。
+        conversation_memory_for: 按 user_id 构造会话内短期记忆管理器的工厂函数（P3）。
     """
 
     settings: Settings
@@ -50,7 +50,7 @@ class ServiceContainer:
     session_store_for: Any | None = None
     session_persistence: Any | None = None
     memory_service_for: Any | None = None
-    conversation_memory: Any | None = None
+    conversation_memory_for: Any | None = None
 
 
 def build_container(settings: Settings | None = None) -> ServiceContainer:
@@ -98,6 +98,7 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
     from app.db.repositories import AuthRepository
     from app.db.session_repository import SqlAlchemySessionStore
     from app.services.session_persistence import SessionPersistence
+    from app.agents.supervisor.memory import ConversationMemoryManager
     from app.storage.redis.client import RedisClient
     engine = create_db_engine(resolved)
     redis_client = RedisClient(resolved.redis_url, enabled=True)
@@ -107,6 +108,17 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
         redis_client,
         flush_idle_seconds=resolved.memory_flush_idle_seconds,
         flush_batch_size=resolved.memory_flush_batch_size,
+    )
+
+    # ---- P3 短期记忆：按 user_id 构造会话内记忆管理器（Redis 热 + PG 权威）。 ----
+    conversation_memory_for = (
+        lambda user_id: ConversationMemoryManager(
+            session_store_for(user_id),
+            redis_client=redis_client,
+            token_budget=resolved.memory_token_budget,
+            reserve_ratio=resolved.memory_reserve_ratio,
+            recent_turn_limit=resolved.memory_recent_turn_limit,
+        )
     )
 
     # ---- P1 认证：访问令牌 + 刷新令牌族（本地账号，密码只存 argon2id 哈希）。 ----
@@ -133,6 +145,7 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
         deep_agent=deep_agent,
         chat=chat,
         session_persistence=session_persistence,
+        conversation_memory=conversation_memory_for,
     )
     return ServiceContainer(
         settings=resolved,
@@ -149,4 +162,5 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
         auth_service=auth_service,
         session_store_for=session_store_for,
         session_persistence=session_persistence,
+        conversation_memory_for=conversation_memory_for,
     )
