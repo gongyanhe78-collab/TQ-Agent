@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import logging
+from time import perf_counter
 from typing import Any
 from uuid import uuid4
 
@@ -80,7 +81,9 @@ class SmartCaseMatchAgent:
             "request": request.model_dump(),
             "warnings": [],
             "node_status": {},
-            "deadline_monotonic": None,
+            # A4 预算约束：给 8 节点图内 LLM 调用注入截止时间（perf_counter 单调时钟），
+            # 超时由 llm_service._call_json 预检跳过并降级规则兜底，避免失控长生成。
+            "deadline_monotonic": perf_counter() + self._deadline_seconds(),
         }
         try:
             result = self.graph.invoke(state)
@@ -148,6 +151,13 @@ class SmartCaseMatchAgent:
                 self.chat_client and getattr(self.chat_client, "is_available", lambda: False)()
             ),
         }
+
+    def _deadline_seconds(self) -> float:
+        """相似个例 8 节点图的 LLM 截止时长（秒），可由配置覆盖。"""
+        return float(
+            getattr(self.settings, "smart_case_match_deadline_seconds", None)
+            or 120.0
+        )
 
     @staticmethod
     def _has_new_structured_conditions(request: SmartCaseMatchRequest) -> bool:

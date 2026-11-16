@@ -9,7 +9,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
 from app.core.config import Settings
-from app.services.model_client.chat import DashScopeChatClient, parse_sse_delta
+from app.services.model_client.chat import DashScopeChatClient, parse_sse_chunk, parse_sse_delta
 
 
 class _Response:
@@ -137,3 +137,103 @@ class TestDashScopeChatClient(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSseChunk(unittest.TestCase):
+    """parse_sse_chunk 应提取文本、tool_calls 片段与 usage。"""
+
+    def test_parse_text_chunk(self):
+        """标准 data 行应提取 content 增量。"""
+        line = 'data: {"choices":[{"delta":{"content":"过程降水"}}]}'
+        chunk = parse_sse_chunk(line)
+        self.assertEqual(chunk["content"], "过程降水")
+        self.assertIsNone(chunk["tool_calls"])
+
+    def test_parse_tool_call_chunk(self):
+        """tool_calls 增量应原样返回片段。"""
+        line = 'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"pg_find_cases","arguments":"{\\"year\\": 2025"}}]}}]}'
+        chunk = parse_sse_chunk(line)
+        self.assertEqual(chunk["content"], "")
+        self.assertEqual(chunk["tool_calls"][0]["function"]["name"], "pg_find_cases")
+
+    def test_parse_done_and_invalid(self):
+        """[DONE] / 非 data 行 / 空 choices 不应抛异常，返回 None 或空块。"""
+        self.assertIsNone(parse_sse_chunk("data: [DONE]"))
+        self.assertIsNone(parse_sse_chunk("event: ping"))
+        empty = parse_sse_chunk('data: {"choices":[]}')
+        self.assertEqual(empty["content"], "")
+
+
+class _StreamResponse:
+    """流式响应替身：按行产出 SSE，并支持上下文管理器协议。"""
+
+    status_code = 200
+    text = ""
+
+    def __init__(self, lines):
+        self.lines = lines
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def iter_lines(self):
+        for line in self.lines:
+            yield line
+
+
+class _StreamSession:
+    """记录请求并返回固定流式响应。"""
+
+    def __init__(self, lines):
+        self.lines = lines
+        self.request = None
+
+    def post(self, endpoint, **kwargs):
+        self.request = {"endpoint": endpoint, **kwargs}
+        return _StreamResponse(self.lines)
+
+
+class TestStreamChat(unittest.TestCase):
+    """stream_chat 应逐块 yield 增量并携带 tool_calls 片段。"""
+
+    def setUp(self):
+        with patch.dict(
+            os.environ,
+            {
+                "DASHSCOPE_API_KEY": "test-key",
+                "DASHSCOPE_BASE_URL": "https://example.com/v1",
+                "DASHSCOPE_CHAT_MODEL": "qwen-test",
+            },
+            clear=True,
+        ):
+            self.settings = Settings.from_env(dotenv_path=None)
+
+    def test_stream_chat_yields_deltas(self):
+        """逐块产出 content 增量，请求体携带 stream=True。"""
+        lines = [
+            'data: {"choices":[{"delta":{"content":"你好"}}]}',
+            'data: {"choices":[{"delta":{"content":"世界"}}]}',
+            "data: [DONE]",
+        ]
+        session = _StreamSession(lines)
+        client = DashScopeChatClient(self.settings, session=session)
+        chunks = list(client.stream_chat([{"role": "user", "content": "hi"}]))
+        self.assertEqual("".join(c["content"] for c in chunks), "你好世界")
+        self.assertTrue(session.request["json"]["stream"])
+
+    def test_stream_chat_with_tools(self):
+        """携带 tools 时请求体应含 tools 与 tool_choice=auto。"""
+        lines = [
+            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"pg_find_cases","arguments":"{}"}}]}}]}',
+            "data: [DONE]",
+        ]
+        session = _StreamSession(lines)
+        client = DashScopeChatClient(self.settings, session=session)
+        list(client.stream_chat([{"role": "user", "content": "hi"}], tools=[{"type": "function"}]))
+        body = session.request["json"]
+        self.assertEqual(body["tool_choice"], "auto")
+        self.assertEqual(len(body["tools"]), 1)
+

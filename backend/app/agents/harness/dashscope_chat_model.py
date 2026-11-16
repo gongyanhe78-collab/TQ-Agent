@@ -100,6 +100,54 @@ class DashScopeChatModel(BaseChatModel):
         )
 
 
+    def _stream(
+        self,
+        messages: list[BaseMessage],
+        stop: Optional[list[str]] | None = None,
+        run_manager: Optional[CallbackManagerForLLMRun] | None = None,
+        **kwargs: Any,
+    ) -> Any:
+        """流式生成：逐块产出文本增量，并累积 tool_calls 片段（A1 真流式）。
+
+        与 _generate 的区别：底层走 client.stream_chat（SSE 增量），
+        文本增量通过 ChatGenerationChunk 逐块 yield，tool_calls 以
+        tool_call_chunks 形式随块携带，由 langchain 按 index 合并。
+
+        参数说明：
+            messages: langchain 消息列表（含 ToolMessage 工具结果）。
+            stop: 停止词（当前客户端不支持，忽略）。
+            run_manager: 回调管理器；每个文本增量触发 on_llm_new_token。
+        返回：
+            ChatGenerationChunk 生成器；无内容增量时只产出空块。
+        """
+        from langchain_core.messages import AIMessageChunk
+        from langchain_core.outputs import ChatGenerationChunk
+
+        openai_messages = [_to_openai_message(message) for message in messages]
+        tools = None
+        if self.bound_tools:
+            tools = [convert_to_openai_tool(tool) for tool in self.bound_tools]
+        for chunk in self.client.stream_chat(
+            messages=openai_messages,
+            tools=tools,
+            temperature=self.temperature,
+            model=self.model,
+        ):
+            content = str(chunk.get("content") or "")
+            tool_call_deltas = chunk.get("tool_calls") or []
+            if run_manager and content:
+                run_manager.on_llm_new_token(content)
+            message_kwargs: dict[str, Any] = {"content": content}
+            tool_call_chunks = [
+                _to_tool_call_chunk(item) for item in tool_call_deltas
+            ]
+            if tool_call_chunks:
+                message_kwargs["tool_call_chunks"] = tool_call_chunks
+            if tool_call_deltas:
+                message_kwargs["additional_kwargs"] = {"tool_calls": tool_call_deltas}
+            yield ChatGenerationChunk(message=AIMessageChunk(**message_kwargs))
+
+
 def _to_openai_message(message: BaseMessage) -> dict[str, Any]:
     """把 langchain 消息转换为 OpenAI 兼容字典。
 
@@ -138,6 +186,23 @@ def _to_openai_message(message: BaseMessage) -> dict[str, Any]:
             ]
         return message_dict
     return {"role": "user", "content": content}
+
+
+def _to_tool_call_chunk(item: dict[str, Any]) -> dict[str, Any]:
+    """把 OpenAI 流式 tool_call 增量转换为 langchain ToolCallChunk 字典。
+
+    参数说明：
+        item: OpenAI delta.tool_calls 中的单个片段。
+    返回：
+        {"name", "args", "id", "index"} 结构；缺省字段补空。
+    """
+    function = item.get("function") or {}
+    return {
+        "name": str(function.get("name") or ""),
+        "args": str(function.get("arguments") or ""),
+        "id": str(item.get("id") or ""),
+        "index": int(item.get("index") or 0),
+    }
 
 
 def _parse_tool_call(item: dict[str, Any]) -> dict[str, Any]:

@@ -123,6 +123,32 @@ class AgentEventCallbackHandler(BaseCallbackHandler):
             return
         self._push({**record, "status": "completed"})
 
+    def on_llm_start(self, serialized, prompts, **kwargs) -> None:
+        """LLM 生成开始：发出 generating running 事件（B3，消除长生成静止感）。
+
+        参数说明：
+            serialized: 模型序列化信息（本回调不使用）。
+            prompts: 提示词列表（本回调不落事件体，避免上下文膨胀）。
+            kwargs: langchain 回调关键字，含 run_id / metadata。
+        """
+        run_id = str(kwargs.get("run_id") or "")
+        if not run_id:
+            return
+        metadata = kwargs.get("metadata") or {}
+        agent = _callback_agent_label(metadata.get("lc_agent_name") or "")
+        self._push({
+            "event_id": run_id, "type": "generating", "tool": "llm",
+            "agent": agent, "status": "running",
+        })
+
+    def on_llm_end(self, response, **kwargs) -> None:
+        """LLM 生成结束：同一 event_id 原地更新为 completed。"""
+        run_id = str(kwargs.get("run_id") or "")
+        record = self._by_id.get(run_id)
+        if record is None:
+            return
+        self._push({**record, "status": "completed"})
+
 
 def _parse_callback_inputs(value: Any) -> dict[str, Any]:
     """把回调 inputs（dict 或 Python 字面量字符串）解析为 dict。"""
@@ -1295,6 +1321,9 @@ class SupervisorAgent:
         """
         # 第二层：answer 在后台线程同步执行，执行期产生的 agent_event 经队列
         # 实时转为 SSE 事件，避免"全部跑完再一次性输出"导致等待期无内容。
+        # B1：请求即刻回执——SSE 首帧立即发 start（含 request_id），
+        # 前端立刻进入“正在理解”状态，消除“请求发出后无响应”的空白。
+        yield {"type": "start", "request_id": request_id}
         events_q: queue.Queue = queue.Queue()
         # 标记本次是否已通过真流式推送过回答增量：已流式时收尾不再切句重发。
         streamed = {"flag": False}

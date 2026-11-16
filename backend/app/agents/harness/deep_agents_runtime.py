@@ -253,6 +253,8 @@ def build_subagent_specs(
             "description": SMART_CASE_MATCH_AGENT_CARD.description,
             "system_prompt": (
                 "你是相似个例匹配子 Agent。只能使用 smart_case_match_search 工具。"
+                "任务明确要求执行相似个例匹配时，第一轮就直接调用 smart_case_match_search"
+                "（一次调用即可拿到完整结果），不要先输出解释文字、不要询问、不要复述任务。"
                 "触发场景：用户给出一个【当前/新发生的灾害过程】（实况/环流/强度描述，"
                 "可能不在知识库时间范围内）并要求分析、预警、预报或历史参考时调用；"
                 "如“实况+帮我分析一下并作出预警”“像历史上哪次”“有没有类似过程”。"

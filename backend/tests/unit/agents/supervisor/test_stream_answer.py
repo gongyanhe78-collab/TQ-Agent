@@ -47,15 +47,16 @@ class StreamAnswerTest(unittest.TestCase):
         }
 
     def test_event_sequence(self):
-        """事件类型顺序应为 retrieval/delta/done。"""
+        """事件类型顺序应为 start/agent_event/retrieval/delta/done。"""
         fake = FakeSupervisor(self.response)
         events = list(fake.stream_answer("测试问题", top_k=5))
         self.assertEqual(
             [event["type"] for event in events],
-            ["agent_event", "retrieval", "delta", "delta", "delta", "delta", "done"],
+            ["start", "agent_event", "retrieval", "delta", "delta", "delta", "delta", "done"],
         )
-        self.assertEqual(events[0]["event"]["event_id"], "fake-1")
-        self.assertEqual(events[0]["event"]["type"], "tool")
+        self.assertEqual(events[0]["type"], "start")
+        self.assertEqual(events[1]["event"]["event_id"], "fake-1")
+        self.assertEqual(events[1]["event"]["type"], "tool")
 
     def test_retrieval_payload_excludes_answer(self):
         """retrieval 事件应包含证据且不含 answer。"""

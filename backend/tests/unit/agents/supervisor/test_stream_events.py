@@ -128,6 +128,43 @@ class TestAgentEventCallbackHandler(unittest.TestCase):
         self.assertEqual([e["event_id"] for e in emitted], ["r1", "r1", "r2", "r3", "r3", "r2"])
 
 
+class TestLlmGeneratingEvents(unittest.TestCase):
+    """B3：LLM 生成期间应发出 generating 事件，消除长生成静止感。"""
+
+    def test_llm_start_end_emits_generating(self) -> None:
+        """on_llm_start/on_llm_end 按 run_id 去重，running 原地变 completed。"""
+        emitted: list[dict] = []
+        handler = AgentEventCallbackHandler(emit=emitted.append)
+        handler.on_llm_start(
+            {"model": "qwen"}, ["prompt"],
+            run_id="llm-1",
+            metadata={"lc_agent_name": "risk_supervisor_deep_agent"},
+        )
+        handler.on_llm_end(object(), run_id="llm-1")
+        handler.on_llm_start(
+            {"model": "qwen"}, ["prompt"],
+            run_id="llm-2",
+            metadata={"lc_agent_name": "smart_case_match_agent"},
+        )
+
+        self.assertEqual(len(handler.events), 2)
+        by_id = {event["event_id"]: event for event in handler.events}
+        self.assertEqual(by_id["llm-1"]["type"], "generating")
+        self.assertEqual(by_id["llm-1"]["tool"], "llm")
+        self.assertEqual(by_id["llm-1"]["agent"], "supervisor")
+        self.assertEqual(by_id["llm-1"]["status"], "completed")
+        self.assertEqual(by_id["llm-2"]["agent"], "smart_case_match_agent")
+        self.assertEqual(by_id["llm-2"]["status"], "running")
+        # 实时推送顺序：running -> completed -> running。
+        self.assertEqual([e["status"] for e in emitted], ["running", "completed", "running"])
+
+    def test_llm_end_without_start_is_ignored(self) -> None:
+        """未匹配 start 的 on_llm_end 应被忽略，不产生事件。"""
+        handler = AgentEventCallbackHandler()
+        handler.on_llm_end(object(), run_id="ghost")
+        self.assertEqual(handler.events, [])
+
+
 class TestStreamAnswerEvents(unittest.TestCase):
     """stream_answer：agent_event 先于 retrieval/delta/done，且透传 worker 异常。"""
 
@@ -139,12 +176,14 @@ class TestStreamAnswerEvents(unittest.TestCase):
         )
         events = list(supervisor.stream_answer("测试问题", request_id="req-1"))
         types = [event["type"] for event in events]
-        self.assertEqual(types[0], "agent_event")
+        self.assertEqual(types[0], "start")
+        self.assertEqual(types[0] and events[0].get("request_id"), "req-1")
         self.assertEqual(types[1], "agent_event")
-        self.assertEqual(events[0]["event"]["event_id"], "e1")
-        self.assertEqual(events[0]["event"]["type"], "plan")
+        self.assertEqual(types[2], "agent_event")
         self.assertEqual(events[1]["event"]["event_id"], "e1")
-        self.assertEqual(events[1]["event"]["status"], "completed")
+        self.assertEqual(events[1]["event"]["type"], "plan")
+        self.assertEqual(events[2]["event"]["event_id"], "e1")
+        self.assertEqual(events[2]["event"]["status"], "completed")
         self.assertIn("retrieval", types)
         self.assertIn("delta", types)
         self.assertEqual(types[-1], "done")
@@ -188,13 +227,14 @@ class TestStreamAnswerStreamingDeltas(unittest.TestCase):
         )
 
     def test_streamed_deltas_forwarded_and_not_resplit(self) -> None:
-        """事件顺序：agent_event → delta × 2 → retrieval → done，且无重复切句。"""
+        """事件顺序：start → agent_event → delta × 2 → retrieval → done，且无重复切句。"""
         supervisor = self._build()
         events = list(supervisor.stream_answer("测试问题", request_id="req-2"))
         types = [event["type"] for event in events]
-        self.assertEqual(types[0], "agent_event")
-        self.assertEqual(types[1], "delta")
+        self.assertEqual(types[0], "start")
+        self.assertEqual(types[1], "agent_event")
         self.assertEqual(types[2], "delta")
+        self.assertEqual(types[3], "delta")
         self.assertEqual(types[-2], "retrieval")
         self.assertEqual(types[-1], "done")
         deltas = [event["text"] for event in events if event["type"] == "delta"]

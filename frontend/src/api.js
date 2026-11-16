@@ -204,6 +204,10 @@ const parseSseEvent = async (event, handlers) => {
   const dataLine = event.split("\n").find((line) => line.startsWith("data: "));
   if (!dataLine) return;
   const data = JSON.parse(dataLine.slice(6));
+  if (data.type === "start") {
+    // B1：请求即刻回执——首帧 start 事件让页面立即进入“正在理解”状态。
+    handlers.onStart?.(data);
+  }
   if (data.type === "retrieval" || data.type === "metadata") {
     handlers.onMetadata?.(data);
   }

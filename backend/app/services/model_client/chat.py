@@ -125,7 +125,51 @@ class DashScopeChatClient:
                     yield delta
 
 
+    def stream_chat(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        temperature: float = 0.1,
+        model: str | None = None,
+    ) -> Iterator[dict[str, Any]]:
+        """流式 function calling：逐块产出文本增量与 tool_calls 片段（A1 真流式）。
+
+        参数说明：
+            messages: OpenAI 格式消息列表（system/user/assistant/tool）。
+            tools: OpenAI 兼容工具定义列表（function calling）。
+            temperature: 采样温度。
+            model: 模型名覆盖；为空时使用 settings.dashscope_chat_model
+                （供 Deep 主/子 Agent 分层模型使用）。
+        返回：
+            逐条 {"content": 文本增量, "tool_calls": tool_calls 片段或 None,
+                  "usage": 用量或 None, "finish_reason": 结束原因或 None} 的迭代器。
+        """
+        resolved_model = model or self.settings.dashscope_chat_model
+        body: dict[str, Any] = {
+            "model": resolved_model,
+            "temperature": temperature,
+            "messages": messages,
+            "stream": True,
+            "enable_thinking": False,
+        }
+        if tools:
+            body["tools"] = tools
+            body["tool_choice"] = "auto"
+        with self.session.post(
+            self._endpoint(),
+            headers=self._headers(),
+            json=body,
+            timeout=self._timeout(),
+            stream=True,
+        ) as response:
+            self._raise_for_status(response)
+            for raw_line in response.iter_lines():
+                chunk = parse_sse_chunk(raw_line)
+                if chunk is not None:
+                    yield chunk
+
     def answer_general(
+
         self,
         question: str,
         system_prompt: str = "",
@@ -384,3 +428,37 @@ def parse_sse_delta(raw_line: bytes | str) -> str:
     delta = choices[0].get("delta") or {}
     content = delta.get("content")
     return str(content or "")
+
+def parse_sse_chunk(raw_line: bytes | str) -> dict[str, Any] | None:
+    """从 OpenAI 兼容 SSE 行中解析流式增量块（含文本与 tool_calls 片段）。
+
+    参数说明：
+        raw_line: 原始 SSE 行，可为 bytes 或 str。
+    返回：
+        {"content": 文本增量, "tool_calls": 工具调用片段列表或 None,
+         "usage": 用量或 None, "finish_reason": 结束原因或 None}；
+        注释、空行、[DONE] 或异常结构返回 None。
+    """
+    if isinstance(raw_line, bytes):
+        line = raw_line.decode("utf-8", errors="replace").strip()
+    else:
+        line = str(raw_line).strip()
+    if not line.startswith("data:"):
+        return None
+    payload_text = line[5:].strip()
+    if not payload_text or payload_text == "[DONE]":
+        return None
+    try:
+        payload: dict[str, Any] = json.loads(payload_text)
+    except json.JSONDecodeError:
+        return None
+    choices = payload.get("choices") or []
+    if not choices:
+        return {"content": "", "tool_calls": None, "usage": None, "finish_reason": None}
+    delta = choices[0].get("delta") or {}
+    return {
+        "content": str(delta.get("content") or ""),
+        "tool_calls": delta.get("tool_calls"),
+        "usage": payload.get("usage"),
+        "finish_reason": choices[0].get("finish_reason"),
+    }

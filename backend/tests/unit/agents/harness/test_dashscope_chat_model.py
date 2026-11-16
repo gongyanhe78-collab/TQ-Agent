@@ -38,11 +38,20 @@ class FakeChatClient:
         self.content = content
         self.tool_calls = tool_calls or []
         self.calls: list[dict] = []
+        self.stream_chunks: list[dict] | None = None
 
-    def chat(self, messages, tools=None, temperature=0.1):
+    def chat(self, messages, tools=None, temperature=0.1, model=None):
         """记录入参并返回预设结果。"""
-        self.calls.append({"messages": messages, "tools": tools})
+        self.calls.append({"messages": messages, "tools": tools, "model": model})
         return {"content": self.content, "tool_calls": self.tool_calls}
+
+    def stream_chat(self, messages, tools=None, temperature=0.1, model=None):
+        """模拟流式增量；未配置 stream_chunks 时单块返回全部内容。"""
+        self.calls.append({"messages": messages, "tools": tools, "stream": True})
+        if self.stream_chunks is not None:
+            yield from self.stream_chunks
+            return
+        yield {"content": self.content, "tool_calls": None, "usage": None, "finish_reason": None}
 
 
 class BindToolsTest(unittest.TestCase):
@@ -158,3 +167,31 @@ class ParseToolCallTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StreamTest(unittest.TestCase):
+    """_stream 应逐块产出文本增量，并在 run_manager 触发 on_llm_new_token。"""
+
+    def test_stream_yields_text_chunks(self):
+        client = FakeChatClient(content="逐块回答")
+        model = DashScopeChatModel(client=client)
+        chunks = list(model._stream([HumanMessage(content="问题")]))
+        text = "".join(chunk.message.content for chunk in chunks)
+        self.assertEqual(text, "逐块回答")
+        # 请求应带 stream=True 标记
+        self.assertTrue(client.calls[-1]["stream"])
+
+    def test_stream_calls_on_llm_new_token(self):
+        client = FakeChatClient(content="流式")
+        model = DashScopeChatModel(client=client)
+        tokens: list[str] = []
+
+        class _Manager:
+            """最小 run_manager 桩：记录 on_llm_new_token 回调的 token。"""
+
+            def on_llm_new_token(self, token, **kwargs):
+                tokens.append(token)
+
+        list(model._stream([HumanMessage(content="问题")], run_manager=_Manager()))
+        self.assertEqual(tokens, ["流式"])
+

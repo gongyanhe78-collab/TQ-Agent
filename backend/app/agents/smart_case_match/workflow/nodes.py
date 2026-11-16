@@ -28,7 +28,8 @@ from . import progress
 
 MAX_PRIMARY_EVIDENCE_IMAGES = 6
 MAX_SUPPLEMENTAL_IMAGES = 6
-CASE_REFERENCE_MAX_WORKERS = 2
+# top3 逐例 LLM 并发（A3 并行化）：从 2 提升到 3，与固定 top3 对齐
+CASE_REFERENCE_MAX_WORKERS = 3
 # 逐例提炼经过原始校验或协议修复后都属于有效LLM结果，不能被误计为降级。
 VALID_REFERENCE_LLM_STATUSES = {"called", "called_repaired"}
 

@@ -248,6 +248,11 @@ const describeAgentEvent = (event) => {
   if (type === "plan") return "正在制定执行计划";
   if (type === "delegate") return `正在调用子 Agent：${agent || tool || "未知"}`;
   if (type === "tool") return `正在调用工具：${tool || "未知"}`;
+  // B3：LLM 长生成（计划/子 Agent 报告）期间也实时反馈，避免“静止等待”。
+  if (type === "generating") {
+    if (agent && agent !== "supervisor") return `正在生成 ${agent} 的回复…`;
+    return "正在生成回答…";
+  }
   return `正在执行 ${type || "任务"}`;
 };
 
@@ -275,6 +280,15 @@ const streamAssistantAnswer = async (question, assistantMessage) => {
     await streamQuery(
       { question, top_k: 10, filters: null, session_id: activeSessionId.value || undefined },
       {
+        onStart: () => {
+          // B1：首帧 start 回执，确保页面立即处于“正在理解问题”状态。
+          if (assistantMessage.progress?.stage === "understanding") {
+            assistantMessage.progress = {
+              stage: "understanding",
+              message: "正在理解问题",
+            };
+          }
+        },
         onMetadata: (payload) => applyMetadata(assistantMessage, payload),
         onAgentEvent: (event) => {
           // 第二层：实时 Agent 执行事件按 event_id 去重追加到执行流面板。

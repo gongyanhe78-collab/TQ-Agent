@@ -125,6 +125,7 @@ class Settings:
     agent_max_steps: int
     agent_max_model_calls: int
     agent_step_timeout_seconds: float
+    smart_case_match_deadline_seconds: float
     langfuse_public_key: str
     langfuse_secret_key: str
     langfuse_host: str
@@ -240,6 +241,9 @@ class Settings:
             agent_max_steps=_env_int("AGENT_MAX_STEPS", 4),
             agent_max_model_calls=_env_int("AGENT_MAX_MODEL_CALLS", 5),
             agent_step_timeout_seconds=_env_float("AGENT_STEP_TIMEOUT_SECONDS", 20),
+            smart_case_match_deadline_seconds=_env_float(
+                "SMART_CASE_MATCH_DEADLINE_SECONDS", 120.0
+            ),
             langfuse_public_key=_env_value("LANGFUSE_PUBLIC_KEY", ""),
             langfuse_secret_key=_env_value("LANGFUSE_SECRET_KEY", ""),
             langfuse_host=_env_value("LANGFUSE_HOST", "http://localhost:3001"),

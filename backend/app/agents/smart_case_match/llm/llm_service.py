@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+from time import perf_counter
 import re
 from typing import Any
 
@@ -435,6 +436,10 @@ class SmartCaseLlmService:
         """
         if not self.available():
             return None, "not_available"
+        # A4 预算约束：截止时间已过时不再发起新的 LLM 调用，直接降级规则兜底，
+        # 避免串行节点把整体耗时拖出预算（deadline 为 perf_counter 单调时钟）。
+        if deadline is not None and perf_counter() > deadline:
+            return None, "deadline_exceeded"
         tool_name = re.sub(r"[^0-9a-zA-Z_]", "_", task_name)
         schema = output_model.model_json_schema()
         # 移除 JSON Schema 不认识的 key，保证 OpenAI 兼容端点可接受。
