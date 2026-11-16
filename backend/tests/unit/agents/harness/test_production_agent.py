@@ -317,6 +317,14 @@ class TestChineseTodoPrompt(unittest.TestCase):
         self.assertEqual(mw.system_prompt, _WRITE_TODOS_SYSTEM_PROMPT)
         self.assertEqual(mw.tool_description, _WRITE_TODOS_TOOL_DESCRIPTION)
 
+    def test_production_prompt_has_cross_turn_rule(self) -> None:
+        """方案4：_PRODUCTION_SYSTEM_PROMPT 应包含跨轮指代白名单规则。"""
+        from app.agents.harness.deep_agents_runtime import _PRODUCTION_SYSTEM_PROMPT
+        self.assertIn("跨轮指代", _PRODUCTION_SYSTEM_PROMPT)
+        self.assertIn("强制白名单", _PRODUCTION_SYSTEM_PROMPT)
+        self.assertIn("禁止按日期窗/灾种重新全库检索", _PRODUCTION_SYSTEM_PROMPT)
+        self.assertIn("委派 milvus_agent / object_agent 时，case_ids 必须等于该白名单", _PRODUCTION_SYSTEM_PROMPT)
+
 
 if __name__ == "__main__":
     unittest.main()

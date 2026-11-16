@@ -39,6 +39,12 @@ class TestPgSearchParams(unittest.TestCase):
         """契约枚举包含 temp_max。"""
         self.assertIn("temp_max", METRIC_CONTRACT)
 
+    def test_case_ids_whitelist_field(self) -> None:
+        """pg_find_cases 支持 case_ids 白名单（非空时忽略其他条件）。"""
+        params = PgSearchParams(case_ids=["c1", "c2"], disasters=["暴雨"])
+        self.assertEqual(params.case_ids, ["c1", "c2"])
+        self.assertIsNone(PgSearchParams().case_ids)
+
 
 class TestPgCountParams(unittest.TestCase):
     """pg_count_cases 参数契约校验：分组维度受约束枚举。"""

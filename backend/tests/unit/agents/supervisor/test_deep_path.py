@@ -411,6 +411,64 @@ class TestDeepHelpers(unittest.TestCase):
         # 严格：85 不在证据数值集 → 失败。
         self.assertFalse(verify_answer_against_evidence(answer, result, check_numbers=True))
 
+    def test_needs_deep_agent_cross_turn_ref(self) -> None:
+        """跨轮指代槽位应强制深度编排（即使问题文本无深度触发词）。"""
+        # 用户问「上面2月份那次灾害」：cross_turn_ref=True 必须走 Deep 编排。
+        self.assertTrue(_needs_deep_agent(
+            {"location_question": False, "cross_turn_ref": True},
+            "帮我详细分析一下上面2月份那次灾害",
+        ))
+        # 无跨轮指代、无其它深度信号时仍按文本判断。
+        self.assertFalse(_needs_deep_agent(
+            {"location_question": False, "cross_turn_ref": False},
+            "2025年7月山西发生多少次灾害",
+        ))
+
+    def test_compose_deep_task_cross_turn_hard_whitelist(self) -> None:
+        """跨轮指代时任务文本应以记忆白名单为唯一事实来源，不再输出 prepass 宽泛列表。"""
+        from app.agents.supervisor.state import AgentState
+        from app.services.query.models import CaseEvidence
+        state = AgentState(
+            question="q",
+            slots={
+                "cross_turn_ref": True,
+                "memory_case_refs": [
+                    {"case_id": "c1", "title": "2月5～8日寒潮大风过程"},
+                    {"case_id": "c2", "title": "7月28日强对流天气过程"},
+                ],
+            },
+            cases=[CaseEvidence(
+                case_id="c9", case_code="2025-02-02", title="2月19～22日雨雪天气过程",
+                start_date="2025-02-19", end_date="2025-02-22",
+                disasters=("雨雪",), regions=("山西",),
+            )],
+        )
+        text = _compose_deep_task("帮我详细分析一下上面2月份那次灾害", state)
+        # 强制白名单段：只含记忆 refs，prepass 宽泛列表（含 2.19 的 c9）不再出现。
+        self.assertIn("【上一轮指代个例（强制白名单）】", text)
+        self.assertIn("强制白名单 case_ids：c1,c2", text)
+        self.assertIn("禁止按日期窗/灾种重新全库检索", text)
+        self.assertNotIn("2月19～22日雨雪天气过程", text)
+        self.assertNotIn("已定位个例：", text)
+
+    def test_compose_deep_task_cross_turn_without_memory_falls_back(self) -> None:
+        """跨轮指代但无记忆白名单时回退原逻辑（prepass 白名单仍输出）。"""
+        from app.agents.supervisor.state import AgentState
+        from app.services.query.models import CaseEvidence
+        state = AgentState(
+            question="q",
+            slots={"cross_turn_ref": True, "memory_case_refs": []},
+            cases=[CaseEvidence(
+                case_id="c1", case_code="2025-07-01", title="7月暴雨过程",
+                start_date="2025-07-02", end_date="2025-07-03",
+                disasters=("暴雨",), regions=("山西",),
+            )],
+        )
+        text = _compose_deep_task("帮我分析一下上面那次灾害", state)
+        self.assertNotIn("强制白名单", text)
+        self.assertIn("已定位个例：", text)
+        self.assertIn("个例白名单 case_ids：c1", text)
+
 
 class TestConverters(unittest.TestCase):
     """case_from_dict 应兼容两种灾种形态（字符串列表与字典列表）。"""
@@ -833,10 +891,55 @@ class TestDeepRunPath(unittest.TestCase):
         self.assertIn("85%", response["answer"])
 
 
+    def test_cross_turn_narrows_evidence_to_whitelist(self) -> None:
+        """跨轮指代时 fast/prepass 证据包收窄到记忆白名单内个例（2.19 不进合成）。"""
+        from app.services.query.models import (
+            CaseEvidence, ChunkEvidence, ImageEvidence, RetrievalResult,
+        )
+        deep_agent = MagicMock()
+        deep_agent.invoke.return_value = {"messages": [AIMessage(content="分析完成。")]}
+        supervisor, _qa = _build_supervisor(deep_agent=deep_agent, pg_result=self._pg_result())
+        tracker = BudgetTracker(_budget())
+        fast = RetrievalResult(
+            question="q", route="hybrid", filters=QueryFilters().to_dict(),
+            cases=[
+                CaseEvidence(case_id="c1", case_code="2025-02-01", title="2月5~8日寒潮大风", start_date="2025-02-05", end_date="2025-02-08", disasters=("寒潮",), regions=("山西",)),
+                CaseEvidence(case_id="c2", case_code="2025-02-02", title="2月19~22日雨雪", start_date="2025-02-19", end_date="2025-02-22", disasters=("雨雪",), regions=("山西",)),
+            ],
+            chunks=[
+                ChunkEvidence(chunk_id="k1", case_id="c1", case_code="2025-02-01", chunk_type="summary", title="t", text="x", score=0.9, seq=0),
+                ChunkEvidence(chunk_id="k2", case_id="c2", case_code="2025-02-02", chunk_type="summary", title="t", text="y", score=0.8, seq=0),
+            ],
+            images=[
+                ImageEvidence(image_id="i1", case_id="c1", image_type="wind", caption="c", object_bucket="b", object_key="k", disasters=(), url=""),
+                ImageEvidence(image_id="i2", case_id="c2", image_type="precipitation", caption="c", object_bucket="b", object_key="k", disasters=(), url=""),
+            ],
+        )
+        slots = {
+            "count_question": False,
+            "group_by": [],
+            "disasters": [], "regions": [],
+            "year": None, "start_date": None, "end_date": None,
+            "start_month_day": None, "end_month_day": None,
+            "metric_codes": [], "location_question": False, "location_level": "",
+            "route": "hybrid",
+            "cross_turn_ref": True,
+            "memory_case_refs": [{"case_id": "c1", "title": "2月5~8日寒潮大风"}],
+        }
+        response = supervisor._run_deep_agent(
+            "帮我详细分析一下上面2月份那次灾害",
+            None, 10, slots, fast, tracker,
+        )
+        # 图被调用，且证据包只保留白名单 c1。
+        deep_agent.invoke.assert_called_once()
+        self.assertEqual(response["termination_reason"], "completed")
+        self.assertEqual({c["case_id"] for c in response["cases"]}, {"c1"})
+        self.assertEqual({k["case_id"] for k in response["chunks"]}, {"c1"})
+        # _FakeQa 的 response["images"] 固定为空，改为断言真正传给合成器的证据包
+        # （_qa.last_result.images）已被收窄到白名单 c1。
+        self.assertEqual({i.case_id for i in _qa.last_result.images}, {"c1"})
 if __name__ == "__main__":
     unittest.main()
-
-
 class TestLlmIntentClassifier(unittest.TestCase):
     """M1：LLM 意图分类兜底（规则未命中时判断是否相似个例）。"""
 

@@ -45,6 +45,10 @@ class PgSearchParams(BaseModel):
     start_date: date | None = None
     end_date: date | None = None
     metrics: list[str] = Field(default_factory=list)
+    case_ids: list[str] | None = Field(
+        default=None,
+        description="个例白名单；非空时忽略其他过滤条件，只按白名单返回",
+    )
     limit: int = Field(default=30, ge=1, le=100)
 
     @field_validator("disasters")
@@ -168,6 +172,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "参数必须使用契约枚举（disasters/metrics），不要自行发明指标名或灾种名。"
         "disasters/regions/metrics 均为可选参数：用户未提及灾种/区域/指标时保持为空，"
         "空列表表示不按该维度过滤（统计全部）；禁止自行枚举。"
+        "参数 case_ids 为个例白名单：非空时忽略日期/灾种等条件，只按白名单返回；"
+        "跨轮指代场景（用户指代上一轮个例）必须使用。"
         "返回 cases 列表，每条含 metrics（value/min/max/location/occurred_on/stat_count）。"
     ),
     "milvus_search_chunks": (

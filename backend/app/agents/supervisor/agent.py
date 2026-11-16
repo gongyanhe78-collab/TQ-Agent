@@ -938,6 +938,24 @@ class SupervisorAgent:
             state.cases = merge_cases(state.cases, pg_result.evidence.get("cases"))
             if pg_result.evidence.get("counts"):
                 state.counts = _counts_from_dict(pg_result.evidence["counts"])
+            # 跨轮指代：证据包收窄到记忆白名单内个例，避免 fast/prepass
+            # 把白名单外个例（如 2.19）的 chunks 带入合成与校验。
+            if slots.get("cross_turn_ref") and slots.get("memory_case_refs"):
+                whitelist_ids = {
+                    str(ref.get("case_id") or "")
+                    for ref in slots["memory_case_refs"]
+                }
+                state.cases = [
+                    case for case in state.cases if case.case_id in whitelist_ids
+                ]
+                state.chunks = [
+                    chunk for chunk in state.chunks
+                    if chunk.case_id in whitelist_ids
+                ]
+                state.images = [
+                    image for image in state.images
+                    if image.case_id in whitelist_ids
+                ]
 
             # 1.5) 确定性短路：纯结构化/计数问题（证据已覆盖且不含深度编排信号）
             #      直接合成，避免无谓的 LLM plan 与委派开销。
@@ -1563,6 +1581,10 @@ def _needs_deep_agent(slots: dict[str, Any], question: str) -> bool:
     # 比较/多目标问题必须拆多个子任务（1月计数、7月计数、比较），强制深度编排。
     if slots.get("multi_target"):
         return True
+    # 跨轮指代（用户指代上一轮已定位个例）必须走 Deep 编排，
+    # 确保 _compose_deep_task 注入记忆白名单并形成硬约束。
+    if slots.get("cross_turn_ref"):
+        return True
     return any(term in question for term in _DEEP_AGENT_TERMS)
 
 
@@ -1649,20 +1671,39 @@ def _compose_deep_task(question: str, state: AgentState) -> str:
                 f"{item.key} {item.count}次" for item in state.counts.groups[:10]
             )
             lines.append(f"分组统计：{group_text}")
-    if state.cases:
-        lines.append("已定位个例：")
-        for case in state.cases[:10]:
-            date_range = (
-                f"（{case.start_date}~{case.end_date or ''}）"
-                if case.start_date else ""
-            )
-            lines.append(f"- {case.title}{date_range}")
-    case_ids = [case.case_id for case in state.cases[:50]]
-    if not case_ids and state.counts:
-        case_ids = list(state.counts.case_ids[:50])
-    if case_ids:
-        lines.append(f"个例白名单 case_ids：{','.join(case_ids)}")
-        lines.append("需要原文站点级细节时，请把上述 case_ids 白名单传给 milvus_search_chunks。")
+    # 跨轮指代：用户指代上一轮已定位个例，以记忆白名单为唯一事实来源，
+    # 不再输出 prepass 宽泛的「已定位个例」列表，避免两个白名单冲突（如 2.19 被误带入）。
+    cross_turn = bool(state.slots.get("cross_turn_ref"))
+    memory_refs = state.slots.get("memory_case_refs") or []
+    if cross_turn and memory_refs:
+        lines.append("【上一轮指代个例（强制白名单）】")
+        for ref in memory_refs[:40]:
+            title = ref.get("title") or ref.get("case_id") or ""
+            lines.append(f"- {title}")
+        whitelist_ids = ",".join(
+            ref.get("case_id") or "" for ref in memory_refs[:40]
+        )
+        lines.append(f"强制白名单 case_ids：{whitelist_ids}")
+        lines.append(
+            "用户指代的是上一轮已定位的个例。只允许分析白名单内个例；"
+            "禁止按日期窗/灾种重新全库检索，禁止扩大到白名单之外；"
+            "委派 milvus_agent/object_agent 时 case_ids 必须等于该白名单。"
+        )
+    else:
+        if state.cases:
+            lines.append("已定位个例：")
+            for case in state.cases[:10]:
+                date_range = (
+                    f"（{case.start_date}~{case.end_date or ''}）"
+                    if case.start_date else ""
+                )
+                lines.append(f"- {case.title}{date_range}")
+        case_ids = [case.case_id for case in state.cases[:50]]
+        if not case_ids and state.counts:
+            case_ids = list(state.counts.case_ids[:50])
+        if case_ids:
+            lines.append(f"个例白名单 case_ids：{','.join(case_ids)}")
+            lines.append("需要原文站点级细节时，请把上述 case_ids 白名单传给 milvus_search_chunks。")
     # P3：注入会话短期记忆（上一轮问答 + 可用个例），支持「这8次」类跨轮指代。
     memory_packet = state.slots.get("memory_packet") or {}
     previous_turn = memory_packet.get("previous_turn") or {}

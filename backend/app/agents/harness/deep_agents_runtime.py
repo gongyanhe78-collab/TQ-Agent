@@ -68,6 +68,7 @@ def build_runtime_tools(
         start_date: Any | None = None,
         end_date: Any | None = None,
         metrics: list[str] | None = None,
+        case_ids: list[str] | None = None,
         limit: int = 30,
     ) -> dict[str, Any]:
         """按灾种/区域/年份/日期/指标过滤 PostgreSQL 个例表并装载权威事实。"""
@@ -78,6 +79,7 @@ def build_runtime_tools(
             start_date=start_date,
             end_date=end_date,
             metrics=metrics or [],
+            case_ids=case_ids,
             limit=limit,
         )
         return pg_find_cases_impl(settings, params)
@@ -362,7 +364,12 @@ _PRODUCTION_SYSTEM_PROMPT = """你是山西省气象灾害个例智能问答系�
 5. 禁止生成自由 SQL；所有查询只能通过上述契约工具完成。
 6. 最终回答必须用中文直接给出用户要的结论（数量、灾种、地点、数值、过程实况等）；
    禁止在最终回答中输出思考过程、英文叙述、write_todos 计划 JSON 回显或"已完成"之类的确认语；
-   最终消息只包含用户要看的结论正文，并在最后一条消息给出，不要在最后一条消息前结束。"""
+   最终消息只包含用户要看的结论正文，并在最后一条消息给出，不要在最后一条消息前结束。
+7. 跨轮指代（用户说「上面/刚才/上次/这几次/那次」）：用户指代的是上一轮会话中已经定位的个例。
+   以任务文本【上一轮指代个例（强制白名单）】中的 case_ids 为唯一依据：
+   - 只允许分析白名单内的个例，禁止按日期窗/灾种重新全库检索，禁止扩大到白名单之外；
+   - 委派 milvus_agent / object_agent 时，case_ids 必须等于该白名单；
+   - 白名单为空时，先检索并明确告知用户当前可用个例，不要臆测。"""
 
 def build_production_agent(
     settings: Settings,

@@ -32,6 +32,12 @@ def pg_find_cases(settings: Settings, params: PgSearchParams) -> dict[str, Any]:
             MetricFilter(code=code) for code in params.metrics
         ),
     )
+    # 跨轮指代场景：传入 case_ids 白名单时忽略其他过滤条件，只按白名单返回，
+    # 避免模型按日期窗/灾种全库检索把白名单外个例（如 2.19）带回来。
+    if params.case_ids:
+        rows = load_cases_by_ids(settings, params.case_ids)
+        cases = to_case_evidence(rows, {})
+        return {"cases": [case.to_dict() for case in cases], "mode": "whitelist"}
     rows = find_cases(settings, filters, limit=params.limit)
     cases = to_case_evidence(rows, {})
     return {"cases": [case.to_dict() for case in cases]}
