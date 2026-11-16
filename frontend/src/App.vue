@@ -234,7 +234,21 @@ const applyMetadata = (assistantMessage, payload) => {
   if (payload.web_search) assistantMessage.web_search = true;
   if (payload.delegation_replies?.length) assistantMessage.delegation_replies = payload.delegation_replies;
   assistantMessage.status = "running";
+  // 检索完成进入生成阶段：清掉 agent 阶段详情，避免与回答流混淆。
   assistantMessage.progress = { stage: "streaming", message: "正在整理回答" };
+};
+
+// 把实时 Agent 执行事件翻译为可读的"当前处理阶段"详情。
+const describeAgentEvent = (event) => {
+  const status = String(event?.status || "");
+  if (status !== "running") return "";
+  const type = String(event?.type || "");
+  const agent = String(event?.agent || "");
+  const tool = String(event?.tool || "");
+  if (type === "plan") return "正在制定执行计划";
+  if (type === "delegate") return `正在调用子 Agent：${agent || tool || "未知"}`;
+  if (type === "tool") return `正在调用工具：${tool || "未知"}`;
+  return `正在执行 ${type || "任务"}`;
 };
 
 const abortActiveStream = () => {
@@ -273,6 +287,11 @@ const streamAssistantAnswer = async (question, assistantMessage) => {
           if (index >= 0) runs.splice(index, 1, event);
           else runs.push(event);
           assistantMessage.agent_runs = [...runs];
+          // 第一层：处理中状态显示"当前正在做什么"（调用哪个子 Agent / 工具）。
+          const detail = describeAgentEvent(event);
+          if (detail && assistantMessage.progress) {
+            assistantMessage.progress = { ...assistantMessage.progress, detail };
+          }
         },
         onDelta: (text) => {
           assistantMessage.content += text;

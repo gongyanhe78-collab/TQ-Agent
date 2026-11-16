@@ -19,6 +19,10 @@
       </span>
       <span class="processing-label">{{ step.label }}</span>
     </div>
+    <div v-if="detail" class="processing-detail" aria-hidden="true">
+      <el-icon class="processing-spinner"><Loading /></el-icon>
+      <span>{{ detail }}</span>
+    </div>
   </section>
 </template>
 
@@ -72,6 +76,9 @@ const currentIndex = computed(() => {
 
 // 只渲染已经到达的阶段，避免用户提前看到尚未开始的处理步骤。
 const visibleSteps = computed(() => steps.slice(0, currentIndex.value + 1));
+
+// 实时 Agent 执行阶段详情（如"正在调用子 Agent：pg_agent"），为空时隐藏。
+const detail = computed(() => String(props.progress?.detail || "").trim());
 
 const stepState = (index) => {
   if (index < currentIndex.value) return "completed";
@@ -142,6 +149,21 @@ const stepState = (index) => {
 
 .processing-label {
   white-space: nowrap;
+}
+
+.processing-detail {
+  align-items: center;
+  color: #8b8b85;
+  display: flex;
+  font-size: 12px;
+  gap: 8px;
+  line-height: 1.4;
+  margin: 2px 0 0 25px;
+  max-width: 380px;
+}
+
+.processing-detail .processing-spinner {
+  color: #70706a;
 }
 
 @keyframes processing-spin {
