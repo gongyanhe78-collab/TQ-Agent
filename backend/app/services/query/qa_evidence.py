@@ -17,12 +17,30 @@ SYSTEM_PROMPT = """你是山西省气象灾害个例分析助手。
 每个事实后必须给出证据编号；没有证据时明确说明无法回答。
 禁止单独罗列或枚举引用编号（如“P1、P2、P3”）；引用编号只能紧跟具体事实后使用；
 列举多个个例时必须给出个例名称或日期，不得只写 P1、P2 等编号。
-证据块中的“个例编号”（形如 2025-07-04）只是个例标识编号，不是发生或记录时间；
-个例的实际发生/起止时间以个例标题与 start_date/end_date 为准。
+个例的实际发生日期以证据块中的“日期”字段为准；列举个例时必须给出个例名称与实际发生日期，不得使用其他形式的时间编号。
 结构化字段与文本冲突时，以文本原文为准并指出差异。
 回答使用中文，先给结论，再给依据。"""
 
 _CITATION_PATTERN = re.compile(r"[\[【]([RPIC]\d+)[\]】]")
+
+
+def _date_range(case: CaseEvidence) -> str:
+    """把个例实际发生起止日期格式化为可读文本；无日期时返回“日期未知”。
+
+    参数说明：
+        case: 个例证据，使用 start_date/end_date 字段。
+    返回：
+        实际发生日期文本（同日只显示一天，跨日显示 start~end）。
+    """
+    if case.start_date and case.end_date:
+        if case.start_date == case.end_date:
+            return case.start_date.isoformat()
+        return f"{case.start_date.isoformat()}~{case.end_date.isoformat()}"
+    if case.start_date:
+        return f"{case.start_date.isoformat()} 起"
+    if case.end_date:
+        return f"{case.end_date.isoformat()} 止"
+    return "日期未知"
 
 
 def build_context_blocks(
@@ -33,7 +51,7 @@ def build_context_blocks(
     blocks: list[str] = []
     for index, case in enumerate(result.reference_cases[:1], start=1):
         blocks.append(
-            f"【R{index}】相似参照个例｜个例编号：{case.case_code}｜标题：{case.title}\n"
+            f"【R{index}】相似参照个例｜标题：{case.title}｜日期：{_date_range(case)}\n"
             f"灾种：{'、'.join(case.disasters) or '无'}；"
             f"区域：{'、'.join(case.regions) or '无'}\n"
             f"指标：{metric_summary(case) or '无'}"
@@ -44,7 +62,7 @@ def build_context_blocks(
             for item in case.warnings[:4]
         )
         blocks.append(
-            f"【P{index}】个例编号：{case.case_code}｜标题：{case.title}\n"
+            f"【P{index}】标题：{case.title}｜日期：{_date_range(case)}\n"
             f"灾种：{'、'.join(case.disasters) or '无'}；"
             f"区域：{'、'.join(case.regions) or '无'}\n"
             f"指标：{metric_summary(case) or '无'}\n"
@@ -53,7 +71,7 @@ def build_context_blocks(
     for index, chunk in enumerate(result.chunks[:max_context_chunks], start=1):
         blocks.append(
             f"【C{index}】标题：{chunk.title}\n"
-            f"个例编号：{chunk.case_code}\n内容：{chunk.text}"
+            f"内容：{chunk.text}"
         )
     for index, image in enumerate(result.images[:8], start=1):
         blocks.append(

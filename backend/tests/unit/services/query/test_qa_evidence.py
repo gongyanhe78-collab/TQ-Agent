@@ -3,6 +3,7 @@
 import dataclasses
 import sys
 import unittest
+from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
@@ -30,8 +31,9 @@ def _result_with_images(case_count: int = 2, image_count: int = 1) -> RetrievalR
             case_id=f"c-{index}",
             case_code=f"2025-07-{index:02d}",
             title=f"7月灾害过程{index}",
-            start_date=None,
-            end_date=None,
+            # case_code（2025-07-01）是当月序号，实际发生日期为 07-21/07-22，二者不同
+            start_date=date(2025, 7, index + 20),
+            end_date=date(2025, 7, index + 20),
             disasters=("暴雨",),
             regions=("晋北",),
         )
@@ -132,19 +134,22 @@ class TestQaEvidence(unittest.TestCase):
         self.assertNotIn("P1、P2、P3、P4", prompt)
         self.assertIn("引用编号已在各证据块开头标注", prompt)
 
-    def test_context_blocks_label_case_code_as_identifier(self):
-        """1b：case_code 必须标注为“个例编号”，避免模型脑补成“记录时间”。"""
+    def test_context_blocks_hide_case_code_show_title_and_date(self):
+        """方案A：上下文块不再暴露 case_code，个例以标题+实际发生日期呈现。"""
         result = _result_with_images(case_count=1, image_count=0)
         blocks = build_context_blocks(result, max_context_chunks=6)
         p_block = next(block for block in blocks if block.startswith("【P1】"))
-        self.assertIn("个例编号：2025-07-01", p_block)
+        self.assertNotIn("个例编号", p_block)
+        self.assertNotIn("2025-07-01", p_block)
         self.assertIn("标题：7月灾害过程1", p_block)
+        self.assertIn("日期：2025-07-21", p_block)
 
-    def test_system_prompt_explains_case_code_is_identifier(self):
-        """1b：系统提示词应说明个例编号不是发生/记录时间。"""
+    def test_system_prompt_uses_case_date_field(self):
+        """方案A：系统提示词不再解释 case_code，改为要求按“日期”字段列举个例。"""
         result = _result_with_images(case_count=1, image_count=0)
         prompt = build_system_prompt(result, max_context_chunks=6)
-        self.assertIn("只是个例标识编号，不是发生或记录时间", prompt)
+        self.assertNotIn("只是个例标识编号，不是发生或记录时间", prompt)
+        self.assertIn("实际发生日期以证据块中的“日期”字段为准", prompt)
 
     def test_structured_facts_empty_without_cases(self):
         """无候选个例时不注入数量事实。"""
