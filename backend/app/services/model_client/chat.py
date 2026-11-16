@@ -12,6 +12,15 @@ from app.core.config import Settings
 from app.core.langfuse import a_route_is_active, child_trace_scope, update_observation
 
 
+
+# 开放域联网搜索的系统提示：不携带本地知识库上下文，基于联网结果客观回答。
+_GENERAL_CHAT_SYSTEM_PROMPT = (
+    "你是一个气象与通用知识助手。用户的问题与本地气象知识库（山西省历史灾害个例、"
+    "统计、相似个例、图件）无关时，请基于联网搜索结果客观、简洁地回答；"
+    "不要编造数据，不要引用任何本地个例证据；不确定时明确说明。"
+)
+
+
 class DashScopeChatClient:
     """调用云端聊天模型，并支持普通回答与 SSE 流式回答。
 
@@ -115,12 +124,103 @@ class DashScopeChatClient:
                 if delta:
                     yield delta
 
+
+    def answer_general(
+        self,
+        question: str,
+        system_prompt: str = "",
+        model: str | None = None,
+    ) -> str:
+        """开放域非流式联网搜索回答：不携带本地知识库上下文。
+
+        参数说明：
+            question: 用户问题（与本地知识库无关的开放域问题）。
+            system_prompt: 可选系统提示；为空时使用默认开放域助手提示。
+            model: 模型名覆盖；为空时使用 dashscope_supervisor_model
+                （主 Agent 模型，联网检索质量更高）。
+        返回：
+            模型联网检索后的回答正文；模型不可用/空响应返回空字符串。
+        """
+        resolved_model = model or getattr(
+            self.settings, "dashscope_supervisor_model", ""
+        ) or self.settings.dashscope_chat_model
+        with child_trace_scope(
+            name="general_chat.answer",
+            as_type="generation",
+            model=resolved_model,
+            model_parameters={"temperature": 0.3, "enable_search": True},
+            input={"question": question, "web_search": True},
+        ) as gen:
+            result = self.chat(
+                messages=[
+                    {"role": "system", "content": system_prompt or _GENERAL_CHAT_SYSTEM_PROMPT},
+                    {"role": "user", "content": question},
+                ],
+                temperature=0.3,
+                model=resolved_model,
+                enable_search=True,
+                forced_search=self.settings.web_search_forced,
+            )
+            content = str(result.get("content") or "").strip()
+            update_observation(gen, output={
+                "content_length": len(content),
+                "web_search": True,
+                "answer": content,
+            }, usage_details=result.get("usage") or {})
+            return content
+
+    def stream_general(
+        self,
+        question: str,
+        system_prompt: str = "",
+        model: str | None = None,
+    ) -> Iterator[str]:
+        """开放域流式联网搜索回答（可选，供 SSE 使用）。
+
+        参数说明：
+            question: 用户问题（与本地知识库无关的开放域问题）。
+            system_prompt: 可选系统提示；为空时使用默认开放域助手提示。
+            model: 模型名覆盖；为空时使用 dashscope_supervisor_model。
+        返回：
+            回答增量文本迭代器。
+        """
+        resolved_model = model or getattr(
+            self.settings, "dashscope_supervisor_model", ""
+        ) or self.settings.dashscope_chat_model
+        body: dict[str, Any] = {
+            "model": resolved_model,
+            "temperature": 0.3,
+            "stream": True,
+            "messages": [
+                {"role": "system", "content": system_prompt or _GENERAL_CHAT_SYSTEM_PROMPT},
+                {"role": "user", "content": question},
+            ],
+            "enable_thinking": False,
+            "enable_search": True,
+        }
+        if self.settings.web_search_forced:
+            body["search_options"] = {"forced_search": True}
+        with self.session.post(
+            self._endpoint(),
+            headers=self._headers(),
+            json=body,
+            timeout=self._timeout(),
+            stream=True,
+        ) as response:
+            self._raise_for_status(response)
+            for raw_line in response.iter_lines():
+                delta = parse_sse_delta(raw_line)
+                if delta:
+                    yield delta
+
     def chat(
         self,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
         temperature: float = 0.1,
         model: str | None = None,
+        enable_search: bool = False,
+        forced_search: bool = False,
     ) -> dict[str, Any]:
         """发送 OpenAI 兼容消息列表，可选携带工具定义，返回助手消息。
 
@@ -130,6 +230,9 @@ class DashScopeChatClient:
             temperature: 采样温度。
             model: 模型名覆盖；为空时使用 settings.dashscope_chat_model
                 （供 Deep 主/子 Agent 分层模型使用）。
+            enable_search: 是否启用模型联网搜索（DashScope compatible-mode）。
+            forced_search: 是否强制联网（search_options.forced_search），
+                避免模型自行决定不检索。
         返回：
             {"content": 文本内容, "tool_calls": 原始工具调用列表}；
             无 tool_calls 时 tool_calls 为空列表。
@@ -141,6 +244,10 @@ class DashScopeChatClient:
             "messages": messages,
             "enable_thinking": False,
         }
+        if enable_search:
+            body["enable_search"] = True
+            if forced_search:
+                body["search_options"] = {"forced_search": True}
         if tools:
             body["tools"] = tools
             body["tool_choice"] = "auto"

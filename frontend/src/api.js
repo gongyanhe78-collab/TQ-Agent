@@ -55,6 +55,10 @@ const parseSseEvent = async (event, handlers) => {
   if (data.type === "retrieval" || data.type === "metadata") {
     handlers.onMetadata?.(data);
   }
+  if (data.type === "agent_event") {
+    // 第二层：实时 Agent 执行事件（plan/delegate/tool），事件本体在 data.event 中。
+    handlers.onAgentEvent?.(data.event || {});
+  }
   if (data.type === "delta") {
     handlers.onDelta?.(data.text || "");
     // 主动让出一个浏览器渲染帧，避免连续 SSE 小块都在同一轮微任务中合并显示。

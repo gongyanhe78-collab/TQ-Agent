@@ -6,10 +6,14 @@
 
 from __future__ import annotations
 
+import ast
 import json
+import queue
 import re
+import threading
 from typing import Any
 
+from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from app.agents.supervisor.budget import AgentBudget, BudgetTermination, BudgetTracker
@@ -34,9 +38,103 @@ from app.core.langfuse import (
     update_observation,
 )
 from app.services.query.intent import has_implicit_similar_signal, parse_query_intent
+from app.services.query.relevance import classify_kb_relevance
 from app.services.query.models import CountEvidence, CountGroup, RetrievalResult
 from app.services.query.qa import QuestionAnswerAgent, verify_answer_against_evidence
 from app.services.query.retrieval import QueryRetrievalService
+
+
+# 第二层：Deep Agent 图执行期实时事件。langchain 工具回调在 write_todos/task/
+# 子 Agent 内部工具调用开始/结束时都会触发，我们把它们转成与最终 agent_runs
+# 同构的记录（type=plan/delegate/tool），供 SSE 逐步推送到前端执行流面板。
+class AgentEventCallbackHandler(BaseCallbackHandler):
+    """收集 Deep Agent 图执行期的工具事件并实时推送。
+
+    参数说明：
+        emit: 可选回调，收到一条 agent_event 记录时调用（流式场景推到 SSE 队列）；
+              None 时仅收集到 events 列表。
+    事件记录字段：
+        event_id: 工具调用 run_id（同一工具的 running/completed 用同一 id 去重）；
+        type: plan / delegate / tool；
+        tool: 工具名；agent: 执行主体（supervisor 或子 Agent 名）；
+        status: running / completed。
+    """
+
+    def __init__(self, emit: Any | None = None) -> None:
+        self._emit = emit
+        self.events: list[dict[str, Any]] = []
+        self._by_id: dict[str, dict[str, Any]] = {}
+
+    def _push(self, record: dict[str, Any]) -> None:
+        """按 event_id 去重写入 events（running 原地更新为 completed）并实时推送。"""
+        event_id = record.get("event_id") or ""
+        if event_id and event_id in self._by_id:
+            idx = self.events.index(self._by_id[event_id])
+            self.events[idx] = record
+        else:
+            self.events.append(record)
+            if event_id:
+                self._by_id[event_id] = record
+        if self._emit:
+            self._emit(record)
+
+    def on_tool_start(self, serialized, input_str, **kwargs) -> None:
+        """工具开始：发出 running 事件。"""
+        name = str(serialized.get("name") or "")
+        if not name:
+            return
+        run_id = str(kwargs.get("run_id") or "")
+        inputs = _parse_callback_inputs(kwargs.get("inputs") or input_str)
+        metadata = kwargs.get("metadata") or {}
+        agent = _callback_agent_label(metadata.get("lc_agent_name") or "")
+        if name == "write_todos":
+            record = {
+                "event_id": run_id, "type": "plan", "tool": "write_todos",
+                "todos": inputs, "agent": agent, "status": "running",
+            }
+        elif name == "task":
+            record = {
+                "event_id": run_id, "type": "delegate", "tool": "task",
+                "agent": str(inputs.get("subagent_type") or inputs.get("agent") or ""),
+                "task": str(inputs.get("description") or inputs.get("task") or ""),
+                "status": "running",
+            }
+        else:
+            record = {
+                "event_id": run_id, "type": "tool", "tool": name,
+                "args": _summarize_run_args(dict(inputs)),
+                "agent": agent, "status": "running",
+            }
+        self._push(record)
+
+    def on_tool_end(self, output, **kwargs) -> None:
+        """工具结束：同一 event_id 原地更新为 completed。"""
+        run_id = str(kwargs.get("run_id") or "")
+        record = self._by_id.get(run_id)
+        if record is None:
+            return
+        self._push({**record, "status": "completed"})
+
+
+def _parse_callback_inputs(value: Any) -> dict[str, Any]:
+    """把回调 inputs（dict 或 Python 字面量字符串）解析为 dict。"""
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str) and value.strip():
+        try:
+            parsed = ast.literal_eval(value)
+        except (ValueError, SyntaxError):
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
+def _callback_agent_label(lc_agent_name: str) -> str:
+    """把 lc_agent_name 归一化为面板可读的 agent 标签。"""
+    name = str(lc_agent_name or "")
+    if not name or name == "risk_supervisor_deep_agent":
+        return "supervisor"
+    return name
 
 
 class SupervisorAgent:
@@ -80,6 +178,8 @@ class SupervisorAgent:
         filters: Any | None = None,
         top_k: int = 10,
         request_id: str = "",
+        on_event: Any | None = None,
+        on_delta: Any | None = None,
     ) -> dict[str, Any]:
         """执行一次 Supervisor 调度的问答（Langfuse trace 包装）。
 
@@ -88,6 +188,10 @@ class SupervisorAgent:
             filters: 可选 QueryFilters，显式覆盖文本推断。
             top_k: 检索候选数。
             request_id: HTTP 请求贯穿 ID；为空时使用 middleware 注入的上下文 ID。
+            on_event: 可选实时事件回调；流式场景由 stream_answer 传入，把
+                      Deep Agent 执行步骤逐步推给 SSE。
+            on_delta: 可选回答增量回调；普通/agent-loop 路径合成阶段
+                      边生成边回调文本片段（真流式），None 时保持全量生成。
         返回：
             与 QuestionAnswerAgent 兼容的响应结构，并新增
             agent_runs / slots / termination_reason / budget 字段。
@@ -104,7 +208,9 @@ class SupervisorAgent:
             metadata={"entry": "api.query"},
         ) as root:
             try:
-                response = self._answer_impl(question, filters, top_k)
+                response = self._answer_impl(
+                    question, filters, top_k, on_event=on_event, on_delta=on_delta
+                )
             except Exception as exc:
                 update_observation(
                     root,
@@ -135,6 +241,8 @@ class SupervisorAgent:
         question: str,
         filters: Any | None = None,
         top_k: int = 10,
+        on_event: Any | None = None,
+        on_delta: Any | None = None,
     ) -> dict[str, Any]:
         """执行一次 Supervisor 调度的问答（不建 trace，供 answer 包装调用）。
 
@@ -142,11 +250,32 @@ class SupervisorAgent:
             question: 用户问题。
             filters: 可选 QueryFilters，显式覆盖文本推断。
             top_k: 检索候选数。
+            on_event: 可选实时事件回调，透传给 Deep/AgentLoop 执行路径。
         返回：
             与 QuestionAnswerAgent 兼容的响应结构，并新增
             agent_runs / slots / termination_reason / budget 字段。
         """
         tracker = BudgetTracker(self.budget)
+        # P3：相关性闸门——与本地知识库无关的问题直接走联网搜索，
+        # 不触发任何 KB 检索/意图解析/子 Agent 委派。
+        with child_trace_scope(
+            name="relevance_gate",
+            as_type="chain",
+            input={"question": question},
+        ) as span:
+            decision = classify_kb_relevance(
+                question,
+                self.chat,
+                getattr(self.settings, "dashscope_supervisor_model", ""),
+            )
+            update_observation(span, output={
+                "verdict": decision.verdict,
+                "confidence": decision.confidence,
+                "reason": decision.reason,
+                "source": decision.source,
+            })
+        if decision.verdict == "unrelated" and self.settings.web_search_enabled:
+            return self._answer_general(question, decision, tracker)
         intent = parse_query_intent(question, explicit_filters=filters, top_k=top_k)
         slots = slots_from_intent(intent)
         # M1：规则层未判定相似个例、但问题含隐式研判信号（实况描述/分析/预警等）时，
@@ -181,7 +310,10 @@ class SupervisorAgent:
                     input={"route": fast.route,
                            "hits": len(fast.cases) + len(fast.chunks)},
                 ) as span:
-                    response = self.qa.synthesize(fast)
+                    if on_delta is not None and hasattr(self.qa, "synthesize_stream"):
+                        response = self._synthesize_streaming(fast, on_delta)
+                    else:
+                        response = self.qa.synthesize(fast)
                     update_observation(span, output={
                         "llm_used": response.get("llm_used"),
                     })
@@ -190,11 +322,158 @@ class SupervisorAgent:
         # 未配置或失败时降级回确定性 Agent 循环（串行升级）。
         if self.deep_agent is not None:
             return self._run_deep_agent(
-                question, filters, top_k, slots, fast, tracker
+                question, filters, top_k, slots, fast, tracker,
+                on_event=on_event, on_delta=on_delta,
             )
         return self._run_agent_loop(
-            question, filters, top_k, slots, fast, tracker
+            question, filters, top_k, slots, fast, tracker,
+            on_event=on_event, on_delta=on_delta,
         )
+
+    def _answer_general(
+        self,
+        question: str,
+        decision: Any,
+        tracker: BudgetTracker,
+    ) -> dict[str, Any]:
+        """开放域联网搜索回答：不携带 KB 上下文，构造与现有响应兼容的结构。
+
+        参数说明：
+            question: 用户问题（与本地知识库无关）。
+            decision: classify_kb_relevance 的相关性判定结果。
+            tracker: 预算计数器（写 budget 字段，保持响应协议一致）。
+        返回：
+            标准响应字典：route=general_chat、web_search=true。
+        """
+        answer = ""
+        llm_used = False
+        llm_status = "unavailable"
+        with child_trace_scope(
+            name="general_chat",
+            as_type="chain",
+            input={
+                "question": question,
+                "verdict": decision.verdict,
+                "confidence": decision.confidence,
+                "source": decision.source,
+            },
+        ) as span:
+            if self._chat_available():
+                try:
+                    answer = self.chat.answer_general(question)
+                    llm_used = bool(answer.strip())
+                    llm_status = (
+                        "called_with_web_search" if llm_used else "empty"
+                    )
+                except Exception as exc:
+                    llm_status = f"web_search_failed:{type(exc).__name__}"
+            update_observation(span, output={
+                "llm_used": llm_used,
+                "llm_status": llm_status,
+                "answer_length": len(answer),
+            })
+        if not answer.strip():
+            answer = (
+                "抱歉，该问题与本地气象知识库无关，且联网搜索暂不可用。"
+                "您可以询问山西省内的天气历史、个例分析、统计或预警信息。"
+            )
+        response = {
+            "question": question,
+            "answer": answer,
+            "route": "general_chat",
+            "llm_used": llm_used,
+            "llm_status": llm_status,
+            "web_search": True,
+            "filters": {},
+            "reference_cases": [],
+            "cases": [],
+            "chunks": [],
+            "images": [],
+            "citations": [],
+            "warnings": ["该问题与本地知识库无关，已启用联网搜索回答。"],
+            "counts": None,
+            "delegation_replies": [],
+            "matched_cases": [],
+            "forecast_summary": {},
+            "forecast_tips": [],
+        }
+        slots = {"route": "general_chat", "relevance": decision.__dict__}
+        runs = [{
+            "type": "general_chat",
+            "tool": "web_search",
+            "agent": "supervisor",
+            "reason": decision.reason,
+        }]
+        return self._finalize(response, slots, tracker, runs, "completed")
+
+    def _chat_available(self) -> bool:
+        """安全判断聊天客户端是否可用（联网搜索依赖）。"""
+        try:
+            return bool(self.chat and self.chat.is_available())
+        except Exception:
+            return False
+
+    def _upgrade_empty_to_web_search(
+        self,
+        response: dict[str, Any],
+        slots: dict[str, Any],
+    ) -> None:
+        """知识库检索为空时升级联网搜索：追加回答段落，不替换领域结论。
+
+        参数说明：
+            response: 已合成的标准响应（llm_status=no_evidence）。
+            slots: 意图槽位（原地更新 route 为 general_chat_upgraded）。
+        """
+        answer = ""
+        llm_status = "unavailable"
+        if self._chat_available():
+            try:
+                answer = self.chat.answer_general(response.get("question") or "")
+                llm_status = (
+                    "called_with_web_search" if answer.strip() else "empty"
+                )
+            except Exception as exc:
+                llm_status = f"web_search_failed:{type(exc).__name__}"
+        if not answer.strip():
+            response["warnings"].append("知识库未检索到相关记录，且联网搜索暂不可用。")
+            return
+        base = str(response.get("answer") or "").strip()
+        response["answer"] = (
+            base + "\n\n---\n\n### 联网搜索补充\n\n" + answer.strip()
+            if base else answer.strip()
+        )
+        response["llm_status"] = llm_status
+        response["web_search"] = True
+        response["route"] = "general_chat_upgraded"
+        slots["route"] = "general_chat_upgraded"
+        response["warnings"].append("知识库未检索到相关记录，已启用联网搜索补充回答。")
+        response.setdefault("agent_runs", []).append({
+            "type": "general_chat_upgraded",
+            "tool": "web_search",
+            "agent": "supervisor",
+            "reason": "KB 检索为空，升级联网搜索",
+        })
+
+    def _synthesize_streaming(
+        self,
+        result: RetrievalResult,
+        on_delta: Any,
+    ) -> dict[str, Any]:
+        """流式合成：把 qa.synthesize_stream 的增量逐段交给 on_delta。
+
+        参数说明：
+            result: 已装配证据的检索结果。
+            on_delta: 回答增量回调（收到一段文本即推送 SSE）。
+        返回：
+            与 synthesize 兼容的完整响应字典（synthesize_stream 最后一条）。
+        """
+        response: dict[str, Any] | None = None
+        for item in self.qa.synthesize_stream(result):
+            if "delta" in item:
+                on_delta(str(item["delta"]))
+            else:
+                response = item["response"]
+        return response or self.qa.synthesize(result)
 
     def _run_agent_loop(
         self,
@@ -205,8 +484,15 @@ class SupervisorAgent:
         fast: RetrievalResult | None,
         tracker: BudgetTracker,
         extra_warning: str = "",
+        on_event: Any | None = None,
+        on_delta: Any | None = None,
     ) -> dict[str, Any]:
-        """执行受预算约束的 ReAct 循环并合成回答。"""
+        """执行受预算约束的 ReAct 循环并合成回答。
+
+        参数说明：
+            on_delta: 可选回答增量回调；提供时合成阶段走 synthesize_stream
+                      边生成边回调，否则保持全量 synthesize。
+        """
         warnings = list(fast.warnings) if fast else []
         if extra_warning:
             warnings.append(extra_warning)
@@ -238,6 +524,14 @@ class SupervisorAgent:
                     "reflection": pg_result.reflection,
                 })
             runs.append(pg_result.record_run(f"step{tracker.steps}", elapsed_ms(pg_result)))
+            if on_event is not None:
+                on_event({
+                    "event_id": f"loop-pg-{tracker.steps}",
+                    "type": "tool",
+                    "tool": "pg_count_cases" if slots.get("count_question") else "pg_find_cases",
+                    "agent": "pg_agent",
+                    "status": "completed",
+                })
             state.cases = merge_cases(state.cases, pg_result.evidence.get("cases"))
             state.warnings.extend(pg_result.warnings)
             if slots.get("count_question") and pg_result.evidence.get("counts"):
@@ -272,6 +566,14 @@ class SupervisorAgent:
                 runs.append(milvus_result.record_run(
                     f"step{tracker.steps}", elapsed_ms(milvus_result)
                 ))
+                if on_event is not None:
+                    on_event({
+                        "event_id": f"loop-milvus-{tracker.steps}",
+                        "type": "tool",
+                        "tool": "milvus_search_chunks",
+                        "agent": "milvus_agent",
+                        "status": "completed",
+                    })
                 state.chunks = merge_chunks(
                     state.chunks, milvus_result.evidence.get("chunks")
                 )
@@ -297,6 +599,14 @@ class SupervisorAgent:
                     runs.append(obj_result.record_run(
                         f"step{tracker.steps}", elapsed_ms(obj_result)
                     ))
+                    if on_event is not None:
+                        on_event({
+                            "event_id": f"loop-object-{tracker.steps}",
+                            "type": "tool",
+                            "tool": "object_lookup_images",
+                            "agent": "object_agent",
+                            "status": "completed",
+                        })
                     state.images = merge_images(
                         state.images, obj_result.evidence.get("images")
                     )
@@ -310,7 +620,10 @@ class SupervisorAgent:
                 name="synthesize", as_type="chain",
                 input={"route": result.route},
             ) as span:
-                response = self.qa.synthesize(result)
+                if on_delta is not None and hasattr(self.qa, "synthesize_stream"):
+                    response = self._synthesize_streaming(result, on_delta)
+                else:
+                    response = self.qa.synthesize(result)
                 update_observation(span, output={
                     "llm_used": response.get("llm_used"),
                 })
@@ -333,8 +646,14 @@ class SupervisorAgent:
         slots: dict[str, Any],
         fast: RetrievalResult | None,
         tracker: BudgetTracker,
+        on_event: Any | None = None,
+        on_delta: Any | None = None,
     ) -> dict[str, Any]:
         """Deep Agents 生产路径：确定性预检 → 图委派（plan + 子 Agent）→ 证据合并 → 合成。
+
+        参数说明：
+            on_delta: 可选回答增量回调；deep 预检短路/回退合成阶段走
+                      synthesize_stream 边生成边回调，图内最终回答保持原逻辑。
 
         参数说明：
             question: 用户问题。
@@ -391,7 +710,10 @@ class SupervisorAgent:
                     name="deep_prepass_synthesize", as_type="chain",
                     input={"route": result.route, "deterministic": True},
                 ) as span:
-                    response = self.qa.synthesize(result)
+                    if on_delta is not None and hasattr(self.qa, "synthesize_stream"):
+                        response = self._synthesize_streaming(result, on_delta)
+                    else:
+                        response = self.qa.synthesize(result)
                     update_observation(span, output={
                         "llm_used": response.get("llm_used"),
                     })
@@ -399,11 +721,17 @@ class SupervisorAgent:
 
             # 2) 组装委派任务并调用 Deep Agents 图（plan + 子 Agent 委派）。
             task_text = _compose_deep_task(question, state)
-            graph_result = self._invoke_deep_graph(task_text)
+            graph_result = self._invoke_deep_graph(task_text, on_event=on_event)
             # 3) 从图输出消息提取计划步骤、委派记录与结构化证据。
             plan_steps, delegation_runs, evidence = _extract_deep_evidence(graph_result)
-            runs.extend(plan_steps)
-            runs.extend(delegation_runs)
+            # 流式场景：以实时回调收集的事件作为权威 runs（含子 Agent 内部工具调用），
+            # 保证前端 retrieval 合并后与实时展示一致；非流式保持原提取逻辑。
+            live_events = graph_result.get("agent_events")
+            if live_events:
+                runs.extend(live_events)
+            else:
+                runs.extend(plan_steps)
+                runs.extend(delegation_runs)
             state.delegation_replies = list(evidence.get("delegation_replies") or [])
             state.cases = merge_cases(state.cases, evidence.get("cases"))
             state.chunks = merge_chunks(state.chunks, evidence.get("chunks"))
@@ -460,7 +788,10 @@ class SupervisorAgent:
                             "delegation_replies": result.delegation_replies,
                         })
                 else:
-                    response = self.qa.synthesize(result)
+                    if on_delta is not None and hasattr(self.qa, "synthesize_stream"):
+                        response = self._synthesize_streaming(result, on_delta)
+                    else:
+                        response = self.qa.synthesize(result)
                     update_observation(span, output={
                         "llm_used": response.get("llm_used"),
                         "verified": False,
@@ -479,27 +810,43 @@ class SupervisorAgent:
                 extra_warning=f"Deep 预检/图调用异常：{type(exc).__name__}: {exc}",
             )
 
-    def _invoke_deep_graph(self, task_text: str) -> dict[str, Any]:
+    def _invoke_deep_graph(
+        self,
+        task_text: str,
+        on_event: Any | None = None,
+    ) -> dict[str, Any]:
         """调用 Deep Agents 图；A 路线开启时挂 Langfuse callback 展开图内 span。
 
         参数说明：
             task_text: 委派任务全文（_compose_deep_task 生成）。
+            on_event: 可选实时事件回调；提供时额外挂 AgentEventCallbackHandler，
+                      并把收集到的执行事件以 "agent_events" 键随结果返回。
         返回：
-            graph.invoke() 的 {"messages": [...]}。
+            graph.invoke() 的 {"messages": [...]}；提供 on_event 时额外含 agent_events。
         """
+        callbacks: list[Any] = []
         handler = build_langchain_callback(self.settings)
-        if handler is None:
-            # 未启用 A 路线：保持原有调用方式（LangGraph 自动生成 callback）。
-            return self.deep_agent.invoke(
+        if handler is not None:
+            callbacks.append(handler)
+        event_handler: AgentEventCallbackHandler | None = None
+        if on_event is not None:
+            event_handler = AgentEventCallbackHandler(on_event)
+            callbacks.append(event_handler)
+        if not callbacks:
+            # 未启用 A 路线且非流式：保持原有调用方式（LangGraph 自动生成 callback）。
+            result = self.deep_agent.invoke(
                 {"messages": [HumanMessage(content=task_text)]}
             )
-        with a_route_scope():
-            result = self.deep_agent.invoke(
-                {"messages": [HumanMessage(content=task_text)]},
-                config={"callbacks": [handler]},
-            )
-        # 主动冲刷，让 deep 图内的 span 尽快导出可见。
-        flush_langfuse()
+        else:
+            with a_route_scope():
+                result = self.deep_agent.invoke(
+                    {"messages": [HumanMessage(content=task_text)]},
+                    config={"callbacks": callbacks},
+                )
+            # 主动冲刷，让 deep 图内的 span 尽快导出可见。
+            flush_langfuse()
+        if event_handler is not None:
+            return {**result, "agent_events": event_handler.events}
         return result
 
     def _classify_similar_intent(self, question: str) -> bool:
@@ -631,23 +978,68 @@ class SupervisorAgent:
         question: str,
         filters: Any | None = None,
         top_k: int = 10,
+        request_id: str = "",
     ) -> Any:
-        """以 SSE 事件流输出 Supervisor 调度结果（兼容原 stream 事件类型）。
+        """以 SSE 事件流输出 Supervisor 调度结果（含实时 agent 执行事件）。
 
         参数说明：
             question: 用户问题。
             filters: 可选 QueryFilters，显式覆盖文本推断。
             top_k: 检索候选数。
+            request_id: HTTP 请求贯穿 ID，透传给 answer 供 Langfuse trace 关联。
         返回：
-            事件迭代器：retrieval（证据摘要）→ delta（回答增量）→ done（完成）。
+            事件迭代器：agent_event（实时执行步骤）→ retrieval（证据摘要）
+            → delta（回答增量）→ done（完成）。
             载荷使用紧凑展示格式：空数组/空字段不输出，done 不重复证据。
         """
-        response = self.answer(question, filters=filters, top_k=top_k)
+        # 第二层：answer 在后台线程同步执行，执行期产生的 agent_event 经队列
+        # 实时转为 SSE 事件，避免"全部跑完再一次性输出"导致等待期无内容。
+        events_q: queue.Queue = queue.Queue()
+        # 标记本次是否已通过真流式推送过回答增量：已流式时收尾不再切句重发。
+        streamed = {"flag": False}
+
+        def on_event(record: dict[str, Any]) -> None:
+            events_q.put(("event", record))
+
+        def on_delta(text: str) -> None:
+            # 第三层：普通/agent-loop 路径合成阶段边生成边推 delta。
+            streamed["flag"] = True
+            events_q.put(("delta", text))
+
+        def run() -> None:
+            try:
+                response = self.answer(
+                    question, filters=filters, top_k=top_k,
+                    request_id=request_id, on_event=on_event, on_delta=on_delta,
+                )
+                events_q.put(("result", response))
+            except BaseException as exc:  # noqa: BLE001 - 透传异常让 SSE 展示失败
+                events_q.put(("error", exc))
+
+        threading.Thread(
+            target=run, daemon=True, name="supervisor-stream-worker",
+        ).start()
+        while True:
+            kind, payload = events_q.get()
+            if kind == "event":
+                # 嵌套 event 字段：record 自带的 type（plan/delegate/tool）不与
+                # SSE 事件类型 agent_event 冲突，前端从 data.event 取执行记录。
+                yield {"type": "agent_event", "event": payload}
+            elif kind == "delta":
+                # 真流式回答增量（模型边生成边推送）。
+                yield {"type": "delta", "text": payload}
+            elif kind == "result":
+                response = payload
+                break
+            else:
+                raise payload
         yield {"type": "retrieval", **_compact_stream_payload(response)}
-        answer = response.get("answer") or ""
-        for part in _split_answer_sentences(answer):
-            if part.strip():
-                yield {"type": "delta", "text": part}
+        # 未走真流式（deep 图等路径）时保持原有切句打字机效果。
+        if not streamed["flag"]:
+            answer = response.get("answer") or ""
+            for part in _split_answer_sentences(answer):
+                if part.strip():
+                    yield {"type": "delta", "text": part}
         yield {"type": "done", **_compact_done_payload(response)}
 
     def _finalize(
@@ -663,6 +1055,15 @@ class SupervisorAgent:
         response["agent_runs"] = runs
         response["termination_reason"] = termination_reason
         response["budget"] = tracker.to_dict()
+        # P3：知识库检索为空且配置允许 → 升级联网搜索补充回答
+        # （不替换领域结论，仅在原回答后追加联网段落）。
+        if (
+            self.settings.rag_empty_upgrade_web_search
+            and self.settings.web_search_enabled
+            and response.get("llm_status") == "no_evidence"
+            and slots.get("route") != "general_chat"
+        ):
+            self._upgrade_empty_to_web_search(response, slots)
         return response
 
 def _compact_stream_payload(response: dict[str, Any]) -> dict[str, Any]:
@@ -682,6 +1083,7 @@ def _compact_stream_payload(response: dict[str, Any]) -> dict[str, Any]:
         "filters": response.get("filters"),
         "slots": response.get("slots"),
         "citations": response.get("citations") or [],
+        "web_search": response.get("web_search"),
         "termination_reason": response.get("termination_reason"),
         "budget": response.get("budget"),
     }
@@ -730,6 +1132,7 @@ def _compact_done_payload(response: dict[str, Any]) -> dict[str, Any]:
         "llm_status": response.get("llm_status"),
         "slots": response.get("slots"),
         "citations": response.get("citations") or [],
+        "web_search": response.get("web_search"),
         "termination_reason": response.get("termination_reason"),
         "budget": response.get("budget"),
     }

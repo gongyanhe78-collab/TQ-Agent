@@ -48,6 +48,7 @@ def stream_query(payload: QueryRequest, request: Request) -> StreamingResponse:
         payload.question,
         filters=filters,
         top_k=payload.top_k,
+        request_id=request_id,
     )
     return StreamingResponse(
         _encode_sse(events, request_id),

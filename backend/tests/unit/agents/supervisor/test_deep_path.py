@@ -980,3 +980,109 @@ class TestStructuredReplyExtraction(unittest.TestCase):
         self.assertEqual(response["forecast_summary"]["main_risk"], "地质灾害滞后")
         # 委派回复使用可读 report 文本。
         self.assertIn("Top 3", response["delegation_replies"][0]["reply"])
+
+class TestRelevanceGate(unittest.TestCase):
+    """P3：相关性闸门——无关问题直接联网搜索，不触发 KB/Deep Agent。"""
+
+    def _pg_result(self) -> ResultMessage:
+        """构造 PG 预检结果（cases + counts）。"""
+        return ResultMessage(
+            task_id="pg1", agent_id="pg_agent",
+            status=SubAgentStatus.COMPLETED,
+            evidence={
+                "cases": [_case_dict()],
+                "counts": {
+                    "total": 6,
+                    "case_ids": ["c1"],
+                    "groups": [{"key": "暴雨", "count": 3, "dimension": "disaster"}],
+                },
+            },
+            stats={"model_calls": 1, "tool_calls": 1, "elapsed_ms": 10},
+        )
+
+    def test_unrelated_routes_to_general_chat(self) -> None:
+        """库外问题：route=general_chat、web_search=true、不调用 deep_agent。"""
+        deep_agent = MagicMock()
+        supervisor, _qa = _build_supervisor(deep_agent=deep_agent)
+        response = supervisor.answer("今天重庆天气怎么样")
+        self.assertEqual(response["route"], "general_chat")
+        self.assertTrue(response["web_search"])
+        self.assertIn(
+            "general_chat",
+            {run["type"] for run in response["agent_runs"]},
+        )
+        deep_agent.invoke.assert_not_called()
+
+    def test_web_search_failure_fallback(self) -> None:
+        """联网失败：返回友好兜底文案，不抛异常。"""
+        chat = MagicMock()
+        chat.is_available.return_value = True
+        chat.answer_general.side_effect = RuntimeError("network down")
+        deep_agent = MagicMock()
+        supervisor = SupervisorAgent(
+            _settings(), MagicMock(), _FakeQa(), MagicMock(), MagicMock(), MagicMock(),
+            budget=_budget(), deep_agent=deep_agent, chat=chat,
+        )
+        response = supervisor.answer("今天重庆天气怎么样")
+        self.assertEqual(response["route"], "general_chat")
+        self.assertEqual(response["llm_status"], "web_search_failed:RuntimeError")
+        self.assertIn("联网搜索暂不可用", response["answer"])
+
+    def test_related_question_not_hijacked_by_gate(self) -> None:
+        """领域内问题：闸门不生效，仍进入既有 Deep Agent 管线。"""
+        deep_agent = MagicMock()
+        deep_agent.invoke.return_value = {"messages": [
+            AIMessage(content="已完成分析，可参考历史相似个例并给出预警建议。"),
+        ]}
+        supervisor, _qa = _build_supervisor(deep_agent=deep_agent, pg_result=self._pg_result())
+        response = supervisor.answer("晋东南出现极端暖区暴雨，帮我分析一下并作出预警")
+        self.assertNotEqual(response["route"], "general_chat")
+        self.assertIsNone(response.get("web_search"))
+        self.assertEqual(response["termination_reason"], "completed")
+
+    def test_empty_upgrade_appends_web_answer(self) -> None:
+        """知识库空结果升级：联网回答追加为独立段落并标记 route。"""
+        chat = MagicMock()
+        chat.is_available.return_value = True
+        chat.answer_general.return_value = "联网补充：这是通用回答。"
+        supervisor = SupervisorAgent(
+            _settings(), MagicMock(), _FakeQa(), MagicMock(), MagicMock(), MagicMock(),
+            budget=_budget(), chat=chat,
+        )
+        response = {
+            "question": "台风是怎么形成的？",
+            "answer": "没有检索到足以回答该问题的个例或文本证据。",
+            "llm_status": "no_evidence",
+            "warnings": [],
+            "agent_runs": [],
+        }
+        slots = {"route": "hybrid"}
+        supervisor._upgrade_empty_to_web_search(response, slots)
+        self.assertEqual(response["route"], "general_chat_upgraded")
+        self.assertTrue(response["web_search"])
+        self.assertIn("联网搜索补充", response["answer"])
+        self.assertTrue(any("联网搜索补充" in w for w in response["warnings"]))
+        self.assertEqual(slots["route"], "general_chat_upgraded")
+
+    def test_finalize_triggers_empty_upgrade(self) -> None:
+        """_finalize：no_evidence 且配置开启时自动升级联网。"""
+        chat = MagicMock()
+        chat.is_available.return_value = True
+        chat.answer_general.return_value = "联网补充回答。"
+        supervisor = SupervisorAgent(
+            _settings(), MagicMock(), _FakeQa(), MagicMock(), MagicMock(), MagicMock(),
+            budget=_budget(), chat=chat,
+        )
+        response = {
+            "question": "q",
+            "answer": "没有检索到足以回答该问题的个例或文本证据。",
+            "llm_status": "no_evidence",
+            "warnings": [],
+        }
+        slots = {"route": "hybrid"}
+        result = supervisor._finalize(
+            response, slots, BudgetTracker(_budget()), [], "no_evidence"
+        )
+        self.assertEqual(result["route"], "general_chat_upgraded")
+        self.assertIn("联网搜索补充", result["answer"])
+        self.assertEqual(result["llm_status"], "called_with_web_search")

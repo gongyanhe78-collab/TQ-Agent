@@ -521,3 +521,67 @@ class TestVerifyQuestionNumbers(unittest.TestCase):
         self.assertFalse(
             verify_answer_against_evidence("最大降水量 999mm [P1]", result)
         )
+
+
+class _StreamChat:
+    """流式模型桩：is_available + stream_answer 逐段产出固定增量。"""
+
+    def __init__(self, deltas: list[str]):
+        self.deltas = deltas
+        self.calls = 0
+
+    def is_available(self):
+        return True
+
+    def stream_answer(self, question, system_prompt, context_blocks):
+        self.calls += 1
+        yield from self.deltas
+
+
+class TestSynthesizeStream(unittest.TestCase):
+    """synthesize_stream：增量 yield、响应拼接、无证据兜底与乐观校验。"""
+
+    def _agent(self, chat) -> QuestionAnswerAgent:
+        """构造带流式模型桩的 QA Agent（复用固定证据检索）。"""
+        return QuestionAnswerAgent(_FakeRetrieval(), chat, max_context_chunks=3)
+
+    def test_streams_deltas_then_response(self):
+        """逐段 yield delta，最后一条为完整响应，回答由增量拼接。"""
+        chat = _StreamChat(["第一句。", "第二句。"])
+        agent = self._agent(chat)
+        result = agent.retrieval.retrieve("测试问题")
+        items = list(agent.synthesize_stream(result))
+        deltas = [item["delta"] for item in items if "delta" in item]
+        response = items[-1]["response"]
+        self.assertEqual(deltas, ["第一句。", "第二句。"])
+        self.assertEqual(response["answer"], "第一句。第二句。")
+        self.assertTrue(response["llm_used"])
+        self.assertEqual(response["llm_status"], "ok")
+
+    def test_no_evidence_yields_single_fallback_delta(self):
+        """无证据时不调用模型，直接 yield 一条兜底 delta + 响应。"""
+        chat = _StreamChat(["不应被调用"])
+        agent = self._agent(chat)
+        result = RetrievalResult(
+            question="测试问题", route="hybrid", filters={},
+            cases=[], chunks=[], images=[],
+        )
+        items = list(agent.synthesize_stream(result))
+        deltas = [item["delta"] for item in items if "delta" in item]
+        self.assertEqual(len(deltas), 1)
+        self.assertIn("没有检索到", deltas[0])
+        self.assertFalse(items[-1]["response"]["llm_used"])
+
+    def test_invalid_answer_kept_with_warning(self):
+        """乐观流式：总量与证据不符时不重试、不删除，仅追加 warning。"""
+        # 证据只有 1 个候选个例，回答带合法引用 [P1] 但声称“共 99 次”，
+        # 引用校验通过、总量校验失败 → 保留原文并追加证据不一致 warning。
+        chat = _StreamChat(["共发生 99 次灾害，参考 [P1]。"])
+        agent = self._agent(chat)
+        result = agent.retrieval.retrieve("测试问题")
+        items = list(agent.synthesize_stream(result))
+        response = items[-1]["response"]
+        self.assertEqual(response["answer"], "共发生 99 次灾害，参考 [P1]。")
+        self.assertIn(
+            "与检索证据不一致", "".join(response["warnings"])
+        )

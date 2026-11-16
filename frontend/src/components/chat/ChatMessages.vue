@@ -13,6 +13,13 @@
   >
     <div class="bubble" :class="{ answer: message.role === 'assistant' }">
       <ProcessingStatus v-if="isProcessingMessage(message)" :progress="message.progress" />
+      <div
+        v-if="message.role === 'assistant' && message.web_search"
+        class="web-search-badge"
+      >
+        已启用联网搜索回答（该问题与本地知识库无关）
+      </div>
+
       <template v-if="showTextContent(message)">
         <div
           v-if="message.role === 'assistant'"
@@ -35,10 +42,13 @@
       <AgentFlowPanel
         v-if="
           message.role === 'assistant' &&
-          (message.agent_runs?.length || message.delegation_replies?.length)
+          (isProcessingMessage(message) ||
+            message.agent_runs?.length ||
+            message.delegation_replies?.length)
         "
         :runs="message.agent_runs || []"
         :delegation-replies="message.delegation_replies || []"
+        :running="isProcessingMessage(message)"
       />
 
       <div v-if="message.role === 'assistant' && message.visuals?.length" class="answer-visuals">
@@ -246,6 +256,17 @@ const openMarkdownImage = (event, message) => {
 }
 
 /* 可点击图片 ID 保留原有代码样式，并用蓝色下划线提示可点击。 */
+.web-search-badge {
+  background: #eef6f2;
+  border: 1px solid #cfe5da;
+  border-radius: 6px;
+  color: #2f6b53;
+  display: inline-block;
+  font-size: 13px;
+  margin-bottom: 10px;
+  padding: 5px 10px;
+}
+
 .markdown-body :deep(.markdown-image-id) {
   color: inherit;
   cursor: pointer;

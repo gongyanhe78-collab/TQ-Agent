@@ -66,6 +66,9 @@ class Settings:
         rerank_enabled/rerank_candidate_top_k/rerank_timeout_seconds:
             是否启用重排序、送入重排序的候选数和请求超时。
         model_connect_timeout_seconds/model_read_timeout_seconds: 外部模型超时。
+        web_search_enabled/web_search_forced/rag_empty_upgrade_web_search:
+            开放域联网搜索：与本地知识库无关的问题直接调用模型联网搜索回答；
+            rag_empty_upgrade_web_search 表示知识库检索为空时自动升级联网搜索。
         embedding_batch_size: 单次向量请求的文本条数。
         agent_max_seconds/agent_max_steps/agent_max_model_calls/
             agent_step_timeout_seconds: Supervisor 主 Agent 的请求预算
@@ -114,6 +117,9 @@ class Settings:
     rerank_timeout_seconds: float
     model_connect_timeout_seconds: float
     model_read_timeout_seconds: float
+    web_search_enabled: bool
+    web_search_forced: bool
+    rag_empty_upgrade_web_search: bool
     embedding_batch_size: int
     agent_max_seconds: float
     agent_max_steps: int
@@ -209,6 +215,11 @@ class Settings:
             ),
             model_read_timeout_seconds=_env_float(
                 "MODEL_READ_TIMEOUT_SECONDS", 90.0
+            ),
+            web_search_enabled=_env_bool("WEB_SEARCH_ENABLED", True),
+            web_search_forced=_env_bool("WEB_SEARCH_FORCED", True),
+            rag_empty_upgrade_web_search=_env_bool(
+                "RAG_EMPTY_UPGRADE_WEB_SEARCH", True
             ),
             embedding_batch_size=_env_int("DASHSCOPE_EMBEDDING_BATCH_SIZE", 4),
             agent_max_seconds=_env_float("AGENT_MAX_SECONDS", 60),

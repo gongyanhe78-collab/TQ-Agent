@@ -288,6 +288,47 @@ def build_subagent_specs(
     ]
 
 
+# 中文版 write_todos 规划提示：替换 langchain 默认英文 TodoListMiddleware 提示，
+# 让主 Agent 在规划语境下也用中文表达，降低最终回答里混入英文过程叙述的概率。
+_WRITE_TODOS_SYSTEM_PROMPT = """## write_todos 工具
+
+你有 write_todos 工具，用于规划和管理复杂任务。多步骤任务用它拆解并跟踪每一步；
+简单任务（几步即可完成）直接执行，不要使用本工具（写待办会浪费时间和 token）。
+
+## 使用要点
+- 开始某一步前先把它标记为 in_progress；完成一步后立即标记 completed，不要攒批；
+- write_todos 每轮只能调用一次，禁止并行多次调用；
+- 执行中可根据新信息修订清单，但不要改动已完成步骤。
+
+## 收尾要求
+全部工作完成后，在最后一次 write_todos 调用的下一条消息里给出最终答案；
+最终答案必须用中文直接给结论正文，禁止输出思考过程、英文叙述或待办清单 JSON 回显。"""
+
+_WRITE_TODOS_TOOL_DESCRIPTION = """使用该工具创建并管理当前任务的待办清单，用于拆解和跟踪多步骤复杂任务。
+
+## 何时使用
+1. 任务需要 3 步以上（多步统计、检索、委派等）；
+2. 任务复杂，需要规划或多次操作；
+3. 需要根据中间结果修订后续步骤时。
+简单任务（少于 3 步）不要用本工具，直接执行。
+
+## 使用方式
+1. 开始某一步前，先把它标记为 in_progress；
+2. 完成一步后立即标记 completed，并补充发现的新步骤；
+3. 可一次更新多条，但 write_todos 每轮只调用一次，禁止并行多次调用；
+4. 不要改动已完成步骤。
+
+## 状态说明
+- pending：未开始；in_progress：进行中（可多个）；completed：已完成；
+- 除非全部完成，否则至少保留一个 in_progress；
+- 只有真正完成才标 completed；被阻塞或部分完成时保持 in_progress。
+
+## 收尾要求
+全部完成后，在最后一次 write_todos 调用的下一条消息里直接给出最终答案；
+最终答案用中文，只写用户要看的结论正文（数据、表格、结论），
+不要写过程叙述，不要回显待办清单 JSON。"""
+
+
 _PRODUCTION_SYSTEM_PROMPT = """你是山西省气象灾害个例智能问答系统的主 Agent（Supervisor）。
 你的职责：拆解用户问题 → 规划步骤（write_todos）→ 调用工具或委派子 Agent 收集证据 → 汇总回答。
 
@@ -319,9 +360,9 @@ _PRODUCTION_SYSTEM_PROMPT = """你是山西省气象灾害个例智能问答系�
    已定位个例时必须把 case_ids 白名单传给 milvus_search_chunks 缩小范围。
 4. 需要图件时，委派 object_agent。
 5. 禁止生成自由 SQL；所有查询只能通过上述契约工具完成。
-6. 最终回答直接给出用户要的结论（数量、灾种、地点、数值、过程实况等），
-   不要只输出"已完成"，也不要在最后一条消息前结束。"""
-
+6. 最终回答必须用中文直接给出用户要的结论（数量、灾种、地点、数值、过程实况等）；
+   禁止在最终回答中输出思考过程、英文叙述、write_todos 计划 JSON 回显或"已完成"之类的确认语；
+   最终消息只包含用户要看的结论正文，并在最后一条消息给出，不要在最后一条消息前结束。"""
 
 def build_production_agent(
     settings: Settings,
@@ -372,7 +413,10 @@ def build_production_agent(
     return create_deep_agent(
         model=main_chat_model,
         tools=main_tools,
-        middleware=[TodoListMiddleware()],
+        middleware=[TodoListMiddleware(
+            system_prompt=_WRITE_TODOS_SYSTEM_PROMPT,
+            tool_description=_WRITE_TODOS_TOOL_DESCRIPTION,
+        )],
         subagents=subagents,
         system_prompt=_PRODUCTION_SYSTEM_PROMPT,
         name="risk_supervisor_deep_agent",

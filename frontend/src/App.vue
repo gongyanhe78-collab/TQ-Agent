@@ -48,6 +48,7 @@ const applyMetadata = (assistantMessage, payload) => {
   if (payload.images?.length) assistantMessage.images = payload.images;
   if (payload.citations?.length) assistantMessage.citations = payload.citations;
   if (payload.agent_runs?.length) assistantMessage.agent_runs = payload.agent_runs;
+  if (payload.web_search) assistantMessage.web_search = true;
   if (payload.delegation_replies?.length) assistantMessage.delegation_replies = payload.delegation_replies;
   assistantMessage.status = "running";
   assistantMessage.progress = { stage: "streaming", message: "正在整理回答" };
@@ -78,6 +79,18 @@ const streamAssistantAnswer = async (question, assistantMessage) => {
       { question, top_k: 10, filters: null },
       {
         onMetadata: (payload) => applyMetadata(assistantMessage, payload),
+        onAgentEvent: (event) => {
+          // 第二层：实时 Agent 执行事件按 event_id 去重追加到执行流面板。
+          // 同一工具的 running/completed 合并为一条（原地替换），
+          // retrieval 到达后由 applyMetadata 用权威 agent_runs 整体覆盖对齐。
+          const runs = assistantMessage.agent_runs || [];
+          const index = runs.findIndex(
+            (run) => run.event_id && run.event_id === event.event_id
+          );
+          if (index >= 0) runs.splice(index, 1, event);
+          else runs.push(event);
+          assistantMessage.agent_runs = [...runs];
+        },
         onDelta: (text) => {
           assistantMessage.content += text;
         },

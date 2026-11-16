@@ -234,6 +234,57 @@ class QuestionAnswerAgent:
             answer = self.fallback_answer(result)
         return self._response(result, answer, llm_used, llm_status)
 
+    def synthesize_stream(self, result: RetrievalResult) -> Iterator[dict[str, Any]]:
+        """流式合成最终回答（供 Supervisor 流式路径使用）。
+
+        与 synthesize 的区别：逐段调用 chat.stream_answer 边生成边 yield 增量，
+        不做“失败重试”（重试会重复输出已展示的文本），校验失败仅追加 warning
+        并保留模型原文（乐观流式），避免页面退化。
+
+        参数说明：
+            result: 已装配证据的检索结果。
+        Yields:
+            先逐条 {"delta": text}（回答增量/兜底文本），最后一条
+            {"response": {...}} 为与 synthesize 兼容的完整响应字典。
+        """
+        if not result.has_evidence:
+            response = self._no_evidence_response(result)
+            yield {"delta": response["answer"]}
+            yield {"response": response}
+            return
+
+        context = build_context_blocks(result, self.max_context_chunks)
+        system_prompt = build_system_prompt(result, self.max_context_chunks)
+        text_parts: list[str] = []
+        llm_used = False
+        llm_status = "unavailable"
+        if self._chat_available() and hasattr(self.chat, "stream_answer"):
+            try:
+                for delta in self.chat.stream_answer(
+                    question=result.question,
+                    system_prompt=system_prompt,
+                    context_blocks=context,
+                ):
+                    if delta:
+                        text_parts.append(delta)
+                        yield {"delta": delta}
+                llm_used = bool(text_parts)
+                llm_status = "ok" if text_parts else "empty"
+            except Exception as exc:
+                llm_status = f"error:{type(exc).__name__}"
+        answer = "".join(text_parts).strip()
+        if answer:
+            # 乐观流式校验：不重试，仅把校验结果作为 warning 追加给用户提示。
+            citations = build_citations(result, self.max_context_chunks)
+            if not citations_supported(answer, citations):
+                result.warnings.append("模型回答引用校验未通过，引用数据请以证据为准。")
+            elif not verify_answer_against_evidence(answer, result):
+                result.warnings.append("模型回答与检索证据不一致，引用数据请以证据为准。")
+        if not answer:
+            answer = self.fallback_answer(result)
+            yield {"delta": answer}
+        yield {"response": self._response(result, answer, llm_used, llm_status)}
+
     def stream_answer(
         self,
         question: str,

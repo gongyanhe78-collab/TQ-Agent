@@ -28,7 +28,7 @@ class _FakeClient:
     def __init__(self, queue: list) -> None:
         self.queue = list(queue)
 
-    def chat(self, messages=None, tools=None, temperature: float = 0.1):
+    def chat(self, messages=None, tools=None, temperature: float = 0.1, model: str | None = None, **kwargs):
         """按队列返回下一个预置响应；队列耗尽时返回空回答。"""
         if not self.queue:
             return {"content": "完成。", "tool_calls": []}
@@ -127,13 +127,43 @@ def _fake_object_lookup_images(
     return {"images": []}
 
 
+@tool("smart_case_match_search")
+def _fake_smart_case_match_search(
+    process_name: str = "",
+    start_date: str = "",
+    end_date: str = "",
+    date: str = "",
+    disaster_types: list[str] | None = None,
+    affected_areas: list[str] | None = None,
+    observation_description: str = "",
+    circulation_description: str = "",
+    intensity_description: str = "",
+    metric_descriptions: dict | None = None,
+    raw_query: str = "",
+    progress_id: str = "",
+    diversity_mode: str = "moderate",
+    include_images: bool = True,
+    previous_results: dict | None = None,
+    follow_up: str = "",
+) -> dict:
+    """假 smart_case_match_search：返回固定相似个例匹配结果，避免单测依赖真实数据库。"""
+    return {
+        "matched_cases": [],
+        "report": "（假数据）相似个例匹配研判报告",
+        "forecast_summary": {},
+        "forecast_tips": [],
+        "warnings": [],
+    }
+
+
 def _fake_tools() -> list:
-    """构造全部四个白名单工具的假实现（不访问外部存储）。"""
+    """构造全部五个白名单工具的假实现（不访问外部存储）。"""
     return [
         _fake_pg_find_cases,
         _fake_pg_count_cases,
         _fake_milvus_search_chunks,
         _fake_object_lookup_images,
+        _fake_smart_case_match_search,
     ]
 
 
@@ -141,19 +171,23 @@ class TestSubagentSpecs(unittest.TestCase):
     """子 Agent 规格：隔离模式与工具白名单。"""
 
     def test_three_isolated_subagents_with_tool_whitelist(self) -> None:
-        """应存在 pg/milvus/object 三个隔离子 Agent，工具严格隔离。"""
+        """应存在 pg/milvus/smart_case_match/object 四个隔离子 Agent，工具严格隔离。"""
         specs = build_subagent_specs(_settings(), _fake_tools())
 
         by_name = {spec["name"]: spec for spec in specs}
         self.assertEqual(
             {spec["name"] for spec in specs},
-            {"pg_agent", "milvus_agent", "object_agent"},
+            {"pg_agent", "milvus_agent", "smart_case_match_agent", "object_agent"},
         )
         pg_tools = [t.name for t in by_name["pg_agent"]["tools"]]
         self.assertEqual(pg_tools, ["pg_find_cases", "pg_count_cases"])
         self.assertEqual(
             [t.name for t in by_name["milvus_agent"]["tools"]],
             ["milvus_search_chunks"],
+        )
+        self.assertEqual(
+            [t.name for t in by_name["smart_case_match_agent"]["tools"]],
+            ["smart_case_match_search"],
         )
         self.assertEqual(
             [t.name for t in by_name["object_agent"]["tools"]],
@@ -245,6 +279,43 @@ class TestSharedClientWiring(unittest.TestCase):
         self.assertIs(kwargs.get("retriever"), retriever)
         self.assertIs(kwargs.get("embedding_client"), embedding)
         self.assertIs(kwargs.get("reranker"), rerank)
+
+
+class TestChineseTodoPrompt(unittest.TestCase):
+    """方案 A：主 Agent 输出中文硬约束 + 自定义中文 write_todos 提示。"""
+
+    def test_production_prompt_forbids_process_narration(self) -> None:
+        """第 6 条应强制中文结论，禁止英文叙述与计划回显。"""
+        from app.agents.harness.deep_agents_runtime import _PRODUCTION_SYSTEM_PROMPT
+        self.assertIn("必须用中文直接给出用户要的结论", _PRODUCTION_SYSTEM_PROMPT)
+        self.assertIn("禁止在最终回答中输出思考过程、英文叙述", _PRODUCTION_SYSTEM_PROMPT)
+        self.assertIn("JSON 回显", _PRODUCTION_SYSTEM_PROMPT)
+
+    def test_custom_todo_prompt_is_chinese(self) -> None:
+        """中文 write_todos 提示应替换 langchain 英文默认提示。"""
+        from app.agents.harness.deep_agents_runtime import (
+            _WRITE_TODOS_SYSTEM_PROMPT,
+            _WRITE_TODOS_TOOL_DESCRIPTION,
+        )
+        self.assertIn("write_todos 工具", _WRITE_TODOS_SYSTEM_PROMPT)
+        self.assertIn("最终答案必须用中文", _WRITE_TODOS_SYSTEM_PROMPT)
+        self.assertIn("禁止并行多次调用", _WRITE_TODOS_SYSTEM_PROMPT)
+        self.assertIn("收尾要求", _WRITE_TODOS_TOOL_DESCRIPTION)
+        self.assertIn("最终答案用中文", _WRITE_TODOS_TOOL_DESCRIPTION)
+
+    def test_build_production_agent_uses_custom_todo_middleware(self) -> None:
+        """build_production_agent 应把自定义提示传给 TodoListMiddleware。"""
+        from app.agents.harness.deep_agents_runtime import (
+            _WRITE_TODOS_SYSTEM_PROMPT,
+            _WRITE_TODOS_TOOL_DESCRIPTION,
+        )
+        with patch("deepagents.create_deep_agent") as mock_create:
+            build_production_agent(_settings(), _FakeClient([]), _fake_tools())
+        middleware = mock_create.call_args.kwargs["middleware"]
+        self.assertEqual(len(middleware), 1)
+        mw = middleware[0]
+        self.assertEqual(mw.system_prompt, _WRITE_TODOS_SYSTEM_PROMPT)
+        self.assertEqual(mw.tool_description, _WRITE_TODOS_TOOL_DESCRIPTION)
 
 
 if __name__ == "__main__":
