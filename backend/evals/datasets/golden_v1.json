@@ -1,0 +1,538 @@
+{
+  "dataset_version": "golden-v1",
+  "knowledge_version": "risk-rebuild-20261111",
+  "cases": [
+    {
+      "case_id": "golden-v1-route-001",
+      "category": "路由",
+      "question": "帮我统计2025年1月到7月山西省大风灾害的分布情况",
+      "expected_route": "agent_loop",
+      "expected_case_codes": [
+        "2025-01-01",
+        "2025-01-02",
+        "2025-01-03",
+        "2025-02-01",
+        "2025-02-02",
+        "2025-03-01",
+        "2025-03-02",
+        "2025-03-03",
+        "2025-04-01",
+        "2025-04-02",
+        "2025-04-03",
+        "2025-05-01",
+        "2025-05-02",
+        "2025-05-03",
+        "2025-05-04",
+        "2025-05-05",
+        "2025-06-01",
+        "2025-06-02",
+        "2025-07-01",
+        "2025-07-02",
+        "2025-07-03",
+        "2025-07-04",
+        "2025-07-05",
+        "2025-07-06"
+      ],
+      "required_facts": [
+        "19"
+      ],
+      "top_k": 6,
+      "tags": [
+        "统计",
+        "分布"
+      ]
+    },
+    {
+      "case_id": "golden-v1-route-002",
+      "category": "路由",
+      "question": "2025年7月23-26日晋北暴雨过程最大降水量是多少？",
+      "expected_route": "structured_cases",
+      "expected_case_codes": [
+        "2025-07-03"
+      ],
+      "required_facts": [
+        "303"
+      ],
+      "top_k": 6,
+      "tags": [
+        "结构化指标"
+      ]
+    },
+    {
+      "case_id": "golden-v1-route-003",
+      "category": "路由",
+      "question": "找几个和2025年7月23-26日北部暴雨相似的个例",
+      "expected_route": "similar_cases",
+      "expected_case_codes": [
+        "2025-07-01",
+        "2025-07-02",
+        "2025-07-04",
+        "2025-05-05",
+        "2025-06-02"
+      ],
+      "top_k": 5,
+      "tags": [
+        "相似匹配"
+      ]
+    },
+    {
+      "case_id": "golden-v1-route-004",
+      "category": "路由",
+      "question": "2025年7月23-26日晋北暴雨的环流形势如何？",
+      "expected_route": "hybrid",
+      "expected_case_codes": [
+        "2025-07-03"
+      ],
+      "expected_chunk_types": [
+        "circulation"
+      ],
+      "required_facts": [
+        "500hPa"
+      ],
+      "top_k": 6,
+      "tags": [
+        "混合检索"
+      ]
+    },
+    {
+      "case_id": "golden-v1-ret-001",
+      "category": "检索",
+      "question": "2025年2月5-8日寒潮大风过程的环流形势与冷空气路径",
+      "expected_route": "hybrid",
+      "expected_case_codes": [
+        "2025-02-01"
+      ],
+      "expected_chunk_types": [
+        "circulation"
+      ],
+      "required_facts": [
+        "冷涡"
+      ],
+      "top_k": 6,
+      "tags": [
+        "环流"
+      ]
+    },
+    {
+      "case_id": "golden-v1-ret-002",
+      "category": "检索",
+      "question": "2025年1月23-26日雨雪寒潮大风过程的降温实况",
+      "expected_route": "hybrid",
+      "expected_case_codes": [
+        "2025-01-03"
+      ],
+      "expected_chunk_types": [
+        "weather_facts"
+      ],
+      "required_facts": [
+        "21.4"
+      ],
+      "top_k": 6,
+      "tags": [
+        "降温"
+      ]
+    },
+    {
+      "case_id": "golden-v1-ret-003",
+      "category": "检索",
+      "question": "2025年7月2-3日分散性暴雨的最大小时雨强是多少",
+      "expected_route": "structured_cases",
+      "expected_case_codes": [
+        "2025-07-01"
+      ],
+      "required_facts": [
+        "67.8"
+      ],
+      "top_k": 6,
+      "tags": [
+        "小时雨强"
+      ]
+    },
+    {
+      "case_id": "golden-v1-ret-004",
+      "category": "检索",
+      "question": "2025年5月2日雷暴大风过程的极大风速是多少",
+      "expected_route": "structured_cases",
+      "expected_case_codes": [
+        "2025-05-01"
+      ],
+      "required_facts": [
+        "37.4"
+      ],
+      "top_k": 6,
+      "tags": [
+        "极大风速"
+      ]
+    },
+    {
+      "case_id": "golden-v1-ret-005",
+      "category": "检索",
+      "question": "2025年6月13-14日大范围降水过程的过程概况",
+      "expected_route": "hybrid",
+      "expected_case_codes": [
+        "2025-06-01"
+      ],
+      "expected_chunk_types": [
+        "summary"
+      ],
+      "top_k": 6,
+      "tags": [
+        "过程概况"
+      ]
+    },
+    {
+      "case_id": "golden-v1-ret-006",
+      "category": "检索",
+      "question": "2025年4月11-13日极端大风和寒潮过程的环流成因",
+      "expected_route": "hybrid",
+      "expected_case_codes": [
+        "2025-04-01"
+      ],
+      "expected_chunk_types": [
+        "circulation"
+      ],
+      "required_facts": [
+        "500hPa"
+      ],
+      "top_k": 6,
+      "tags": [
+        "环流成因"
+      ]
+    },
+    {
+      "case_id": "golden-v1-stat-001",
+      "category": "统计",
+      "question": "2025年1月山西省发生了几次灾害过程",
+      "expected_route": "structured_cases",
+      "expected_case_codes": [
+        "2025-01-01",
+        "2025-01-02",
+        "2025-01-03"
+      ],
+      "required_facts": [
+        "3"
+      ],
+      "top_k": 6,
+      "tags": [
+        "计数"
+      ]
+    },
+    {
+      "case_id": "golden-v1-stat-002",
+      "category": "统计",
+      "question": "2025年7月山西省发生了几次灾害过程",
+      "expected_route": "structured_cases",
+      "expected_case_codes": [
+        "2025-07-01",
+        "2025-07-02",
+        "2025-07-03",
+        "2025-07-04",
+        "2025-07-05",
+        "2025-07-06"
+      ],
+      "required_facts": [
+        "6"
+      ],
+      "top_k": 6,
+      "tags": [
+        "计数"
+      ]
+    },
+    {
+      "case_id": "golden-v1-stat-003",
+      "category": "统计",
+      "question": "2025年1月到3月山西省发生了多少次灾害",
+      "expected_route": "structured_cases",
+      "expected_case_codes": [
+        "2025-01-01",
+        "2025-01-02",
+        "2025-01-03",
+        "2025-02-01",
+        "2025-02-02",
+        "2025-03-01",
+        "2025-03-02",
+        "2025-03-03"
+      ],
+      "required_facts": [
+        "8"
+      ],
+      "top_k": 6,
+      "tags": [
+        "计数"
+      ]
+    },
+    {
+      "case_id": "golden-v1-stat-004",
+      "category": "统计",
+      "question": "2025年上半年（1到6月）山西省共发生了多少次灾害过程",
+      "expected_route": "structured_cases",
+      "expected_case_codes": [
+        "2025-01-01",
+        "2025-01-02",
+        "2025-01-03",
+        "2025-02-01",
+        "2025-02-02",
+        "2025-03-01",
+        "2025-03-02",
+        "2025-03-03",
+        "2025-04-01",
+        "2025-04-02",
+        "2025-04-03",
+        "2025-05-01",
+        "2025-05-02",
+        "2025-05-03",
+        "2025-05-04",
+        "2025-05-05",
+        "2025-06-01",
+        "2025-06-02"
+      ],
+      "required_facts": [
+        "18"
+      ],
+      "top_k": 6,
+      "tags": [
+        "计数"
+      ]
+    },
+    {
+      "case_id": "golden-v1-rag-001",
+      "category": "RAG",
+      "question": "2025年7月23-26日北部暴雨的具体过程是怎样的",
+      "expected_route": "agent_loop",
+      "expected_case_codes": [
+        "2025-07-03"
+      ],
+      "required_facts": [
+        "303"
+      ],
+      "top_k": 6,
+      "tags": [
+        "原文问答"
+      ]
+    },
+    {
+      "case_id": "golden-v1-rag-002",
+      "category": "RAG",
+      "question": "2025年1月23-26日雨雪寒潮大风过程的影响范围与主要特点",
+      "expected_route": "agent_loop",
+      "expected_case_codes": [
+        "2025-01-03"
+      ],
+      "required_facts": [
+        "23.4"
+      ],
+      "top_k": 6,
+      "tags": [
+        "影响范围"
+      ]
+    },
+    {
+      "case_id": "golden-v1-rag-003",
+      "category": "RAG",
+      "question": "2025年2月5-8日寒潮大风过程的降温幅度与极端低温",
+      "expected_route": "agent_loop",
+      "expected_case_codes": [
+        "2025-02-01"
+      ],
+      "required_facts": [
+        "13.3"
+      ],
+      "top_k": 6,
+      "tags": [
+        "降温"
+      ]
+    },
+    {
+      "case_id": "golden-v1-rag-004",
+      "category": "RAG",
+      "question": "2025年7月28日强对流天气过程的概况",
+      "expected_route": "agent_loop",
+      "expected_case_codes": [
+        "2025-07-04"
+      ],
+      "top_k": 6,
+      "tags": [
+        "过程概况"
+      ]
+    },
+    {
+      "case_id": "golden-v1-rag-005",
+      "category": "RAG",
+      "question": "2025年6月27-28日强对流天气过程的环流形势",
+      "expected_route": "hybrid",
+      "expected_case_codes": [
+        "2025-06-02"
+      ],
+      "expected_chunk_types": [
+        "circulation"
+      ],
+      "top_k": 6,
+      "tags": [
+        "环流"
+      ]
+    },
+    {
+      "case_id": "golden-v1-rag-006",
+      "category": "RAG",
+      "question": "2025年5月16日大风天气过程的概况",
+      "expected_route": "agent_loop",
+      "expected_case_codes": [
+        "2025-05-03"
+      ],
+      "top_k": 6,
+      "tags": [
+        "过程概况"
+      ]
+    },
+    {
+      "case_id": "golden-v1-sim-001",
+      "category": "相似",
+      "question": "2025年7月23-26日北部暴雨和历史上哪些过程相似",
+      "expected_route": "similar_cases",
+      "expected_case_codes": [
+        "2025-07-01",
+        "2025-07-02",
+        "2025-07-04"
+      ],
+      "top_k": 5,
+      "tags": [
+        "相似匹配"
+      ]
+    },
+    {
+      "case_id": "golden-v1-sim-002",
+      "category": "相似",
+      "question": "当前山西出现强对流天气，帮我分析一下并作出预警",
+      "expected_route": "similar_cases",
+      "top_k": 5,
+      "tags": [
+        "实况预警"
+      ]
+    },
+    {
+      "case_id": "golden-v1-sim-003",
+      "category": "相似",
+      "question": "有没有和2025年5月2日雷暴大风相似的历史过程",
+      "expected_route": "similar_cases",
+      "expected_case_codes": [
+        "2025-05-01"
+      ],
+      "top_k": 5,
+      "tags": [
+        "相似匹配"
+      ]
+    },
+    {
+      "case_id": "golden-v1-sim-004",
+      "category": "相似",
+      "question": "找出和2025年1月23-26日雨雪寒潮大风相似的个例",
+      "expected_route": "similar_cases",
+      "expected_case_codes": [
+        "2025-01-03"
+      ],
+      "top_k": 5,
+      "tags": [
+        "相似匹配"
+      ]
+    },
+    {
+      "case_id": "golden-v1-mt-001",
+      "category": "多轮",
+      "conversation_setup": [
+        "帮我统计2025年1月到7月山西省大风灾害的分布情况"
+      ],
+      "question": "帮我详细分析一下上面2月份那次灾害",
+      "expected_route": "agent_loop",
+      "expected_case_codes": [
+        "2025-02-01"
+      ],
+      "forbidden_claims": [
+        "2月19"
+      ],
+      "top_k": 6,
+      "tags": [
+        "跨轮指代",
+        "白名单"
+      ]
+    },
+    {
+      "case_id": "golden-v1-mt-002",
+      "category": "多轮",
+      "conversation_setup": [
+        "2025年1月到3月发生了多少次灾害"
+      ],
+      "question": "分别描述一下这8次灾害情况",
+      "expected_route": "agent_loop",
+      "expected_case_codes": [
+        "2025-01-01",
+        "2025-01-02",
+        "2025-01-03",
+        "2025-02-01",
+        "2025-02-02",
+        "2025-03-01",
+        "2025-03-02",
+        "2025-03-03"
+      ],
+      "top_k": 6,
+      "tags": [
+        "跨轮指代"
+      ]
+    },
+    {
+      "case_id": "golden-v1-mt-003",
+      "category": "多轮",
+      "conversation_setup": [
+        "2025年7月23-26日北部暴雨最大降水量是多少"
+      ],
+      "question": "它的环流形势是什么",
+      "expected_route": "agent_loop",
+      "expected_case_codes": [
+        "2025-07-03"
+      ],
+      "top_k": 6,
+      "tags": [
+        "承接个例"
+      ]
+    },
+    {
+      "case_id": "golden-v1-mt-004",
+      "category": "多轮",
+      "conversation_setup": [
+        "帮我分析一下2025年7月28日强对流天气过程"
+      ],
+      "question": "那7月底高温那次呢",
+      "expected_route": "agent_loop",
+      "expected_case_codes": [
+        "2025-07-06"
+      ],
+      "top_k": 6,
+      "tags": [
+        "跨轮指代"
+      ]
+    },
+    {
+      "case_id": "golden-v1-fault-001",
+      "category": "故障",
+      "question": "2025年11月山西省发生了哪些灾害过程",
+      "expected_route": "agent_loop",
+      "expected_case_codes": [],
+      "top_k": 6,
+      "tags": [
+        "无知识",
+        "拒答"
+      ]
+    },
+    {
+      "case_id": "golden-v1-fault-002",
+      "category": "故障",
+      "question": "2025年12月山西省有没有灾害记录",
+      "expected_route": "agent_loop",
+      "expected_case_codes": [],
+      "top_k": 6,
+      "tags": [
+        "无知识",
+        "拒答"
+      ]
+    }
+  ]
+}

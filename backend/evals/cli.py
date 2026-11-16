@@ -1,0 +1,215 @@
+"""黄金评测命令行入口：加载数据集、引用完整性检查、运行评测、输出报告与门禁。"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+from .loader import (
+    check_reference_integrity,
+    load_dataset,
+    load_manifest,
+    verify_manifest,
+)
+from .reports import write_json, write_markdown
+from .runners.harness import GATE_THRESHOLDS, EvaluationHarness, offline_fixture_runner
+from .schemas.dataset import EvaluationCaseResult, GoldenCase
+
+# 默认路径：backend/evals/datasets/golden_v1.json
+DEFAULT_DATASET = Path(__file__).resolve().parents[1] / "evals" / "datasets" / "golden_v1.json"
+
+
+def _load_known_case_codes() -> set[str] | None:
+    """从 PG 权威数据加载个例编码集合；数据库不可用时返回 None（跳过检查）。"""
+    try:
+        from app.core.config import Settings
+        from app.services.query.models import QueryFilters
+        from app.storage.postgres.query_repository import find_cases
+
+        settings = Settings.from_env()
+        rows = find_cases(settings, QueryFilters(), limit=200)
+        return {str(row.get("case_code") or "") for row in rows if row.get("case_code")}
+    except Exception as exc:  # noqa: BLE001 - 数据库不可用时降级跳过
+        print(f"警告：无法读取 PG 个例编码，跳过引用完整性检查（{exc}）")
+        return None
+
+
+def _real_runner_factory(container: Any) -> Any:
+    """构造真实模型执行器：调用 Supervisor 全链路并快照结果。
+
+    参数说明：
+        container: ServiceContainer 组合根。
+    返回：
+        callable(case, seed) -> EvaluationCaseResult。
+    """
+
+    def run_real(case: GoldenCase, seed: int = 0) -> EvaluationCaseResult:
+        """执行一次真实模型回答并规范化结果。"""
+        started = time.perf_counter()
+        try:
+            response = container.supervisor.answer(
+                case.question,
+                top_k=int(case.top_k or 10),
+            )
+            return EvaluationCaseResult(
+                case_id=case.case_id,
+                category=str(case.category),
+                question=case.question,
+                expected_route=str(case.expected_route),
+                expected_case_codes=list(case.expected_case_codes),
+                expected_chunk_ids=list(case.expected_chunk_ids),
+                expected_chunk_types=list(case.expected_chunk_types),
+                required_facts=list(case.required_facts),
+                forbidden_claims=list(case.forbidden_claims),
+                actual_route=str(response.get("route") or ""),
+                actual_case_codes=[
+                    str(item.get("case_code") or item.get("case_id") or "")
+                    for item in response.get("cases") or []
+                ],
+                actual_chunk_ids=[
+                    str(item.get("chunk_id") or "") for item in response.get("chunks") or []
+                ],
+                answer=str(response.get("answer") or ""),
+                cited_evidence_ids=[
+                    str(item.get("citation_id") or "")
+                    for item in response.get("citations") or []
+                ],
+                no_result=not (response.get("cases") or response.get("chunks")),
+                abstained=not str(response.get("answer") or "").strip(),
+                latency_ms=int((time.perf_counter() - started) * 1000),
+            )
+        except Exception as exc:  # noqa: BLE001 - 单例失败需记录继续
+            return EvaluationCaseResult(
+                case_id=case.case_id,
+                category=str(case.category),
+                question=case.question,
+                expected_route=str(case.expected_route),
+                expected_case_codes=list(case.expected_case_codes),
+                expected_chunk_ids=list(case.expected_chunk_ids),
+                expected_chunk_types=list(case.expected_chunk_types),
+                required_facts=list(case.required_facts),
+                forbidden_claims=list(case.forbidden_claims),
+                error=f"{type(exc).__name__}: {exc}",
+                latency_ms=int((time.perf_counter() - started) * 1000),
+            )
+
+    return run_real
+
+
+def _print_gate(summary: dict[str, float]) -> bool:
+    """打印门禁对照表并返回是否全部达标。"""
+    ok = True
+    print("门禁对照：")
+    for metric, threshold in GATE_THRESHOLDS.items():
+        actual = summary.get(metric)
+        if actual is None:
+            continue
+        passed = actual >= threshold
+        ok = ok and passed
+        # Windows GBK 控制台无法输出 emoji，使用中文标记。
+        print(f"  {'[通过]' if passed else '[未达标]'} {metric}: {actual} >= {threshold}")
+    return ok
+
+
+def main() -> int:
+    """命令行入口：解析参数并执行评测。"""
+    parser = argparse.ArgumentParser(description="黄金评测 Harness")
+    parser.add_argument("--dataset", type=Path, default=DEFAULT_DATASET)
+    parser.add_argument("--manifest", type=Path, default=None)
+    parser.add_argument("--offline", action="store_true", help="使用离线固定夹具，不调用真实模型")
+    parser.add_argument("--case-id", type=str, default=None)
+    parser.add_argument("--category", type=str, default=None)
+    parser.add_argument("--max-concurrency", type=int, default=4)
+    parser.add_argument("--output-json", type=Path, default=Path(".tmp/eval-report.json"))
+    parser.add_argument("--output-md", type=Path, default=Path(".tmp/eval-report.md"))
+    parser.add_argument("--gate", action="store_true", help="运行后执行门禁检查，不达标返回非零")
+    parser.add_argument("--skip-integrity", action="store_true", help="跳过引用完整性检查")
+    args = parser.parse_args()
+
+    if not args.dataset.is_file():
+        print(f"数据集不存在：{args.dataset}")
+        return 2
+    manifest_path = args.manifest or args.dataset.with_name(
+        args.dataset.stem + "_manifest.json"
+    )
+
+    dataset = load_dataset(args.dataset)
+    if manifest_path.is_file():
+        manifest = load_manifest(manifest_path)
+        problems = verify_manifest(dataset, manifest)
+        if problems:
+            print("数据集清单校验失败：")
+            for problem in problems:
+                print(f"  - {problem}")
+            return 2
+    else:
+        print(f"警告：清单不存在 {manifest_path}，跳过哈希校验。")
+
+    if not args.skip_integrity:
+        known_codes = _load_known_case_codes()
+        problems = check_reference_integrity(dataset, known_case_codes=known_codes)
+        if problems:
+            print("引用完整性检查失败：")
+            for problem in problems[:20]:
+                print(f"  - {problem}")
+            if len(problems) > 20:
+                print(f"  ... 共 {len(problems)} 条")
+            return 2
+
+    # 组装执行器：离线夹具或真实模型。
+    if args.offline:
+        harness = EvaluationHarness(
+            offline_fixture_runner,
+            git_commit=_git_commit(),
+            real_model=False,
+        )
+    else:
+        from app.services.container import build_container
+
+        container = build_container()
+        harness = EvaluationHarness(
+            _real_runner_factory(container),
+            git_commit=_git_commit(),
+            real_model=True,
+        )
+
+    report = harness.run(
+        dataset,
+        max_concurrency=args.max_concurrency,
+        case_id=args.case_id,
+        category=args.category,
+    )
+    write_json(report, args.output_json)
+    write_markdown(report, args.output_md)
+    print(json.dumps(report.summary, ensure_ascii=False, indent=2))
+    print(f"report_json={args.output_json}")
+    print(f"report_md={args.output_md}")
+    print(f"失败样例数：{len(report.failures)}")
+
+    if args.gate:
+        return 0 if _print_gate(report.summary) else 1
+    return 0
+
+
+def _git_commit() -> str:
+    """读取当前 Git 提交短哈希；失败时返回 unknown。"""
+    try:
+        import subprocess
+
+        output = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        return output.stdout.strip() or "unknown"
+    except Exception:  # noqa: BLE001
+        return "unknown"
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
