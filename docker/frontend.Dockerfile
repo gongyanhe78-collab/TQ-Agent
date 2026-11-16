@@ -5,6 +5,8 @@ FROM public.ecr.aws/docker/library/node:22-alpine AS builder
 WORKDIR /app
 
 COPY frontend/package.json frontend/package-lock.json ./
+# 国内网络直连 npm 官方源不稳定，改用 npmmirror 镜像并放宽超时/重试。
+RUN printf 'registry=https://registry.npmmirror.com\nreplace-registry-host=always\nfetch-retries=5\nfetch-timeout=120000\n' > .npmrc
 RUN npm ci --no-audit --no-fund
 
 COPY frontend/ ./

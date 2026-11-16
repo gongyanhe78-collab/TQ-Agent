@@ -12,7 +12,11 @@ WORKDIR /app
 
 # 先复制依赖清单，利用 Docker 层缓存避免依赖变更时重复安装。
 COPY requirements.txt ./
-RUN python -m pip install --no-cache-dir -r requirements.txt
+# 国内网络直连 PyPI 不稳定（构建期曾 ReadTimeout），改用清华镜像源并放宽超时/重试。
+RUN python -m pip install --no-cache-dir \
+    --index-url https://pypi.tuna.tsinghua.edu.cn/simple \
+    --timeout 120 --retries 5 \
+    -r requirements.txt
 
 # 只复制运行期需要的目录：backend（含 app / migrations / alembic.ini）与 docker（迁移入口）。
 COPY backend ./backend
