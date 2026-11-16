@@ -18,3 +18,9 @@ deepagents==0.7.35
 
 # Langfuse 可观测性（自托管 trace/成本/评测，B 路线手动埋点）
 langfuse==5.2.0
+
+redis==8.1.0
+PyJWT==2.10.1
+argon2-cffi==25.1.0
+
+# 账号登录 / 会话 / 记忆（设计文档 DEV-DOC/2026-11-16）

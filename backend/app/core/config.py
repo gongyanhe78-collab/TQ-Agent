@@ -130,6 +130,16 @@ class Settings:
     langfuse_host: str
     langfuse_enabled: bool
     langfuse_a_route_enabled: bool
+    auth_enabled: bool
+    auth_jwt_secret: str
+    auth_access_ttl_seconds: int
+    auth_refresh_ttl_days: int
+    auth_refresh_cookie_name: str
+    auth_cookie_secure: bool
+    auth_cookie_samesite: str
+    redis_url: str
+    memory_flush_idle_seconds: int
+    memory_flush_batch_size: int
 
     @classmethod
     def from_env(cls, dotenv_path: Path | None = PROJECT_ROOT / ".env") -> "Settings":
@@ -234,6 +244,21 @@ class Settings:
                 and _env_value("LANGFUSE_SECRET_KEY", "")
             ),
             langfuse_a_route_enabled=_env_bool("LANGFUSE_A_ROUTE_ENABLED", True),
+            auth_enabled=_env_bool("AUTH_ENABLED", True),
+            auth_jwt_secret=_env_value(
+                "AUTH_JWT_SECRET",
+                "dev-only-secret-change-me-0123456789abcdef",
+            ),
+            auth_access_ttl_seconds=_env_int("AUTH_ACCESS_TTL_SECONDS", 900),
+            auth_refresh_ttl_days=_env_int("AUTH_REFRESH_TTL_DAYS", 7),
+            auth_refresh_cookie_name=_env_value(
+                "AUTH_REFRESH_COOKIE_NAME", "risk_refresh_token"
+            ),
+            auth_cookie_secure=_env_bool("AUTH_COOKIE_SECURE", False),
+            auth_cookie_samesite=_env_value("AUTH_COOKIE_SAMESITE", "lax"),
+            redis_url=_env_value("REDIS_URL", "redis://localhost:6379/0"),
+            memory_flush_idle_seconds=_env_int("MEMORY_FLUSH_IDLE_SECONDS", 300),
+            memory_flush_batch_size=_env_int("MEMORY_FLUSH_BATCH_SIZE", 20),
         )
 
     @property

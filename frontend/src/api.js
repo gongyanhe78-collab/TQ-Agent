@@ -1,6 +1,8 @@
-// rebuild 聊天页 API 封装（精简版）。
-// 对比 evaluation-optimization：去掉 JWT 认证、会话管理、PDF 报告、
-// 相似个例资产等接口，只保留 SSE 流式问答与统一错误文案。
+// rebuild 聊天页 API 封装。
+// 保留既有 SSE 流式问答与统一错误文案，并加入账号认证（JWT）：
+// - access token 只保存在模块内存（不写 localStorage），页面刷新后靠 HttpOnly 刷新 Cookie 静默恢复；
+// - 所有请求（含 streamQuery 的 fetch）带 Authorization: Bearer <access_token>；
+// - 401 统一走刷新重试，刷新失败触发登录过期回调（setAuthExpiredHandler）。
 // SSE 事件适配：rebuild 后端事件 type 为 retrieval/delta/done（旧版为 metadata），
 // 此处把 retrieval 与 metadata 等价处理。
 
@@ -19,6 +21,125 @@ export const API_ORIGIN = import.meta.env.DEV
   ? configuredApiOrigin || browserApiOrigin || "http://127.0.0.1:8000"
   : "";
 export const API_BASE_URL = `${API_ORIGIN}/api`;
+
+// ---------- 认证状态（纯内存） ----------
+let accessToken = "";
+let refreshInFlight = null;
+let authExpiredHandler = null;
+let authExpiredNotified = false;
+
+const storeAuthSession = (data) => {
+  accessToken = String(data?.access_token || "");
+  authExpiredNotified = false;
+  return data;
+};
+
+export const clearAccessToken = () => {
+  accessToken = "";
+  authExpiredNotified = false;
+};
+
+const notifyAuthExpired = () => {
+  if (authExpiredNotified) return;
+  authExpiredNotified = true;
+  authExpiredHandler?.();
+};
+
+// 注册 401 过期回调，返回解绑函数，便于组件 onBeforeUnmount 清理。
+export const setAuthExpiredHandler = (handler) => {
+  authExpiredHandler = typeof handler === "function" ? handler : null;
+  return () => {
+    if (authExpiredHandler === handler) authExpiredHandler = null;
+  };
+};
+
+// 单飞刷新：并发 401 只发一次 refresh 请求，其余等待同一结果。
+const refreshAccessToken = async () => {
+  if (refreshInFlight) return refreshInFlight;
+  refreshInFlight = fetch(`${API_BASE_URL}/auth/refresh`, {
+    method: "POST",
+    credentials: "include",
+    headers: { Accept: "application/json" },
+  })
+    .then(async (response) => {
+      if (!response.ok) {
+        throw await createResponseError(response);
+      }
+      return storeAuthSession(await response.json());
+    })
+    .finally(() => {
+      refreshInFlight = null;
+    });
+  return refreshInFlight;
+};
+
+// 当前 access token 对应的 Authorization 头（无令牌时返回空对象）。
+const authHeaders = () => (accessToken ? { Authorization: `Bearer ${accessToken}` } : {});
+
+// 统一的 JSON 请求封装：带 Cookie 与 Bearer 头，401 时刷新重试一次。
+const authFetch = async (path, { method = "GET", body = null, headers = {} } = {}) => {
+  const request = async () => {
+    const response = await fetch(`${API_BASE_URL}${path}`, {
+      method,
+      credentials: "include",
+      headers: {
+        Accept: "application/json",
+        ...(body ? { "Content-Type": "application/json" } : {}),
+        ...authHeaders(),
+        ...headers,
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    return response;
+  };
+
+  let response = await request();
+  if (response.status === 401) {
+    try {
+      await refreshAccessToken();
+      response = await request();
+    } catch {
+      clearAccessToken();
+      notifyAuthExpired();
+      throw new Error("登录已过期，请重新登录");
+    }
+  }
+  if (!response.ok) {
+    throw await createResponseError(response);
+  }
+  const payload = await response.json();
+  return payload;
+};
+
+// ---------- 认证接口 ----------
+export const loginSession = async (username, password) => {
+  const data = await authFetch("/auth/login", {
+    method: "POST",
+    body: { username, password },
+  });
+  return storeAuthSession(data);
+};
+
+export const registerSession = async (username, password) => {
+  const data = await authFetch("/auth/register", {
+    method: "POST",
+    body: { username, password },
+  });
+  return storeAuthSession(data);
+};
+
+// 页面刷新后用 HttpOnly 刷新 Cookie 静默恢复登录态。
+export const refreshSession = async () => refreshAccessToken();
+
+export const logoutSession = async () => {
+  try {
+    return await authFetch("/auth/logout", { method: "POST" });
+  } finally {
+    clearAccessToken();
+  }
+};
+
+export const fetchCurrentUser = async () => authFetch("/auth/me");
 
 // 统一把后端错误转为可展示文案，避免各页面自行猜测 401、403 和 404 的语义。
 export const getApiErrorMessage = (error, fallback = "请求失败，请稍后重试") => {
@@ -73,35 +194,46 @@ const parseSseEvent = async (event, handlers) => {
 };
 
 // 流式请求：POST /api/query/stream，逐事件回调；支持外部 AbortController 中断。
+// 401 时先尝试刷新令牌重试一次，刷新失败则抛出 AUTH_EXPIRED。
 export const streamQuery = async (payload, handlers = {}, options = {}) => {
-  const controller = new AbortController();
   const externalSignal = options.signal;
-  let aborted = false;
-
-  const abortFromExternal = () => {
-    aborted = true;
-    controller.abort(externalSignal?.reason);
-  };
-  if (externalSignal) {
-    if (externalSignal.aborted) abortFromExternal();
-    else externalSignal.addEventListener("abort", abortFromExternal, { once: true });
-  }
-
-  try {
+  const openStream = async () => {
+    const controller = new AbortController();
+    const abortFromExternal = () => controller.abort(externalSignal?.reason);
+    if (externalSignal) {
+      if (externalSignal.aborted) abortFromExternal();
+      else externalSignal.addEventListener("abort", abortFromExternal, { once: true });
+    }
     const response = await fetch(`${API_BASE_URL}/query/stream`, {
       method: "POST",
+      credentials: "include",
       headers: {
         Accept: "text/event-stream",
         "Content-Type": "application/json",
+        ...authHeaders(),
       },
       body: JSON.stringify(payload),
       signal: controller.signal,
     });
+    return { controller, externalSignal, abortFromExternal, response };
+  };
 
-    if (!response.ok || !response.body) {
-      throw await createResponseError(response);
+  let { abortFromExternal, response } = await openStream();
+  if (response.status === 401) {
+    try {
+      await refreshAccessToken();
+      ({ abortFromExternal, response } = await openStream());
+    } catch {
+      clearAccessToken();
+      notifyAuthExpired();
+      throw new Error("登录已过期，请重新登录");
     }
+  }
+  if (!response.ok || !response.body) {
+    throw await createResponseError(response);
+  }
 
+  try {
     const reader = response.body.getReader();
     const decoder = new TextDecoder("utf-8");
     let buffer = "";

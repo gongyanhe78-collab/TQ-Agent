@@ -12,6 +12,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from app.api.routes.auth import router as auth_router
 from app.api.routes.query import router as query_router
 from app.agents.smart_case_match.router import router as smart_case_match_router
 from app.core.config import Settings
@@ -40,6 +41,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         version="0.1.0",
         lifespan=lifespan,
     )
+    app.include_router(auth_router)
     app.include_router(query_router)
     app.include_router(smart_case_match_router)
 

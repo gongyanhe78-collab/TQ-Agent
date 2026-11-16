@@ -26,6 +26,12 @@ class ServiceContainer:
         supervisor: Supervisor 主 Agent（运行期问答入口）。
         pg_agent/milvus_agent/object_agent: 三个存储子 Agent。
         deep_agent: Deep Agents harness 可运行实例（可选，懒加载）。
+        engine: SQLAlchemy 引擎（账号/会话/记忆事实表）。
+        redis_client: Redis 降级封装客户端（会话热存储与写缓冲）。
+        auth_service: 本地账号认证服务（访问令牌 + 刷新令牌族）。
+        session_store_for: 按 user_id 构造会话仓储的工厂函数。
+        memory_service_for: 按 user_id 构造长期记忆服务的工厂函数（P4）。
+        conversation_memory: 会话内短期记忆管理器（P3）。
     """
 
     settings: Settings
@@ -37,6 +43,12 @@ class ServiceContainer:
     milvus_agent: Any
     object_agent: Any
     deep_agent: Any | None = None
+    engine: Any | None = None
+    redis_client: Any | None = None
+    auth_service: Any | None = None
+    session_store_for: Any | None = None
+    memory_service_for: Any | None = None
+    conversation_memory: Any | None = None
 
 
 def build_container(settings: Settings | None = None) -> ServiceContainer:
@@ -79,6 +91,26 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
             reranker=reranker,
         )
 
+    # ---- P0 数据层：SQLAlchemy 引擎、Redis 客户端与按用户隔离的会话仓储。 ----
+    from app.db.base import create_db_engine
+    from app.db.repositories import AuthRepository
+    from app.db.session_repository import SqlAlchemySessionStore
+    from app.storage.redis.client import RedisClient
+    engine = create_db_engine(resolved)
+    redis_client = RedisClient(resolved.redis_url, enabled=True)
+    session_store_for = lambda user_id: SqlAlchemySessionStore(engine, str(user_id))
+
+    # ---- P1 认证：访问令牌 + 刷新令牌族（本地账号，密码只存 argon2id 哈希）。 ----
+    from app.security.tokens import AccessTokenService
+    from app.services.auth_service import AuthService
+    auth_service = AuthService(
+        repository=AuthRepository(engine),
+        access_tokens=AccessTokenService(
+            secret=resolved.auth_jwt_secret,
+            ttl_seconds=resolved.auth_access_ttl_seconds,
+        ),
+    )
+
     # Supervisor 主 Agent（运行期入口）。
     from app.agents.supervisor import AgentBudget, SupervisorAgent
     supervisor = SupervisorAgent(
@@ -102,4 +134,8 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
         milvus_agent=milvus_agent,
         object_agent=object_agent,
         deep_agent=deep_agent,
+        engine=engine,
+        redis_client=redis_client,
+        auth_service=auth_service,
+        session_store_for=session_store_for,
     )
