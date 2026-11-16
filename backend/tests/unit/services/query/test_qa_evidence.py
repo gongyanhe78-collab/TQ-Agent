@@ -110,8 +110,17 @@ class TestQaEvidence(unittest.TestCase):
         """确定性结构化事实应注入命中个例总数，禁止模型自由推断。"""
         result = _result_with_images(case_count=6)
         prompt = build_system_prompt(result, max_context_chunks=6)
-        self.assertIn("本次命中共 6 个候选个例（P1~P6）", prompt)
+        self.assertIn("本次命中 6 个候选个例（编号见下方证据块）", prompt)
         self.assertIn("回答中的灾害次数/个例总数必须等于 6", prompt)
+        # 修复：不再把 P1~Pn 范围字样暴露给模型，避免模型照抄成无意义列举。
+        self.assertNotIn("P1~P6", prompt)
+
+    def test_system_prompt_forbids_label_enumeration(self):
+        """系统提示词必须禁止单独罗列/枚举引用编号（方案 B）。"""
+        result = _result_with_images(case_count=6)
+        prompt = build_system_prompt(result, max_context_chunks=6)
+        self.assertIn("禁止单独罗列或枚举引用编号", prompt)
+        self.assertIn("列举多个个例时必须给出个例名称或日期", prompt)
 
     def test_structured_facts_empty_without_cases(self):
         """无候选个例时不注入数量事实。"""
