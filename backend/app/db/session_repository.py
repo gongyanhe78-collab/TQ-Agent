@@ -238,6 +238,7 @@ class SqlAlchemySessionStore:
         agent_type: str,
         question: str,
         status: str = "running",
+        trace_id: str | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> dict:
         """创建运行记录。"""
@@ -249,6 +250,7 @@ class SqlAlchemySessionStore:
                 status=str(status),
                 question=str(question),
                 answer="",
+                trace_id=trace_id,
                 run_metadata=dict(metadata or {}),
                 created_at=utc_now(),
                 updated_at=utc_now(),

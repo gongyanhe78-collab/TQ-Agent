@@ -7,6 +7,8 @@ from collections.abc import Iterator
 from typing import Any
 
 from fastapi import APIRouter, Request
+
+from app.api.dependencies import CurrentUserDep
 from fastapi.responses import StreamingResponse
 
 from app.api.schemas.query import QueryRequest
@@ -15,7 +17,7 @@ router = APIRouter(prefix="/api/query", tags=["query"])
 
 
 @router.post("")
-def answer_query(payload: QueryRequest, request: Request) -> dict[str, Any]:
+def answer_query(payload: QueryRequest, request: Request, user: CurrentUserDep) -> dict[str, Any]:
     """执行一次非流式证据约束问答（Supervisor 主 Agent 调度）。
 
     参数说明：
@@ -30,11 +32,13 @@ def answer_query(payload: QueryRequest, request: Request) -> dict[str, Any]:
         filters=filters,
         top_k=payload.top_k,
         request_id=request_id,
+        session_id=payload.session_id,
+        user_id=str(user["user_id"]),
     )
 
 
 @router.post("/stream")
-def stream_query(payload: QueryRequest, request: Request) -> StreamingResponse:
+def stream_query(payload: QueryRequest, request: Request, user: CurrentUserDep) -> StreamingResponse:
     """以 SSE 输出检索证据、回答增量与最终引用（Supervisor 主 Agent 调度）。
 
     参数说明：
@@ -49,6 +53,8 @@ def stream_query(payload: QueryRequest, request: Request) -> StreamingResponse:
         filters=filters,
         top_k=payload.top_k,
         request_id=request_id,
+        session_id=payload.session_id,
+        user_id=str(user["user_id"]),
     )
     return StreamingResponse(
         _encode_sse(events, request_id),

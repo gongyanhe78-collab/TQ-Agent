@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import ast
 import json
+import logging
 import queue
 import re
 import threading
+import uuid
 from typing import Any
 
 from langchain_core.callbacks import BaseCallbackHandler
@@ -42,6 +44,8 @@ from app.services.query.relevance import classify_kb_relevance
 from app.services.query.models import CountEvidence, CountGroup, RetrievalResult
 from app.services.query.qa import QuestionAnswerAgent, verify_answer_against_evidence
 from app.services.query.retrieval import QueryRetrievalService
+
+LOGGER = logging.getLogger("uvicorn.error")
 
 
 # 第二层：Deep Agent 图执行期实时事件。langchain 工具回调在 write_todos/task/
@@ -159,6 +163,7 @@ class SupervisorAgent:
         budget: AgentBudget | None = None,
         deep_agent: Any | None = None,
         chat: Any | None = None,
+        session_persistence: Any | None = None,
     ) -> None:
         self.settings = settings
         self.retrieval = retrieval
@@ -171,6 +176,8 @@ class SupervisorAgent:
         self.deep_agent = deep_agent
         # 聊天客户端：用于 LLM 意图分类兜底（规则未命中时判断是否相似个例）。
         self.chat = chat
+        # P2 会话持久化：Redis 写缓冲 + 异步 flush PG；None 表示不落库。
+        self.session_persistence = session_persistence
 
     def answer(
         self,
@@ -180,6 +187,8 @@ class SupervisorAgent:
         request_id: str = "",
         on_event: Any | None = None,
         on_delta: Any | None = None,
+        session_id: str | None = None,
+        user_id: str = "anonymous",
     ) -> dict[str, Any]:
         """执行一次 Supervisor 调度的问答（Langfuse trace 包装）。
 
@@ -192,12 +201,23 @@ class SupervisorAgent:
                       Deep Agent 执行步骤逐步推给 SSE。
             on_delta: 可选回答增量回调；普通/agent-loop 路径合成阶段
                       边生成边回调文本片段（真流式），None 时保持全量生成。
+            session_id: 会话编号；为空或不属于当前用户时自动创建新会话。
+            user_id: 当前用户编号（匿名联调时为 anonymous）。
         返回：
             与 QuestionAnswerAgent 兼容的响应结构，并新增
-            agent_runs / slots / termination_reason / budget 字段。
+            agent_runs / slots / termination_reason / budget / session_id 字段。
         """
         if request_id:
             set_request_id(request_id)
+        # P2：解析会话归属（校验/创建），并把用户消息写入写缓冲。
+        resolved_session_id = self._resolve_session(session_id, user_id, question)
+        if resolved_session_id and self.session_persistence is not None:
+            try:
+                self.session_persistence.pending_message(
+                    user_id, resolved_session_id, "user", question
+                )
+            except Exception as exc:  # noqa: BLE001 - 持久化失败不阻塞问答
+                LOGGER.warning("[session] 用户消息入缓冲失败: %s", exc)
         with root_trace_scope(
             name="supervisor_query",
             trace_id=request_id or None,
@@ -233,8 +253,102 @@ class SupervisorAgent:
                     tags.append(f"route:{response['route']}")
                 if response.get("termination_reason"):
                     tags.append(f"termination:{response['termination_reason']}")
+                if resolved_session_id:
+                    tags.append(f"session:{resolved_session_id}")
+                tags.append(f"user:{user_id}")
                 set_trace_tags(tags)
-            return response
+        # P2：回答结束后落 assistant 消息 + agent_run 记录（异常隔离）。
+        if resolved_session_id and self.session_persistence is not None:
+            try:
+                self._persist_turn(
+                    resolved_session_id, user_id, question, request_id, response
+                )
+            except Exception as exc:  # noqa: BLE001 - 持久化失败不阻塞回答
+                LOGGER.warning("[session] 回答落库失败: %s", exc)
+        response["session_id"] = resolved_session_id
+        return response
+
+    def _resolve_session(
+        self,
+        session_id: str | None,
+        user_id: str,
+        question: str,
+    ) -> str:
+        """解析/创建会话：校验归属并回填可用 session_id。
+
+        参数说明：
+            session_id: 请求携带的会话编号，可能为空。
+            user_id: 当前用户编号。
+            question: 用户问题（用于自动生成会话标题）。
+        返回：
+            可用的会话编号；未配置持久化时原样透传请求值。
+        """
+        if self.session_persistence is None:
+            return session_id or ""
+        store = self.session_persistence.session_store_for(user_id)
+        if session_id:
+            try:
+                if store.get_session(session_id) is not None:
+                    return session_id
+            except Exception as exc:  # noqa: BLE001 - 校验失败按新会话处理
+                LOGGER.warning("[session] 会话校验失败: %s", exc)
+        # 无 session_id 或不属于当前用户：新建会话，标题取问题前 20 字。
+        title = (str(question or "").strip()[:20]) or "新会话"
+        try:
+            created = store.create_session(title=title)
+            return str(created.get("session_id") or "")
+        except Exception as exc:  # noqa: BLE001 - 建会话失败返回空（不落库）
+            LOGGER.warning("[session] 创建会话失败: %s", exc)
+            return ""
+
+    def _persist_turn(
+        self,
+        session_id: str,
+        user_id: str,
+        question: str,
+        request_id: str,
+        response: dict[str, Any],
+    ) -> None:
+        """把一轮问答的 assistant 消息与 agent_run 写入写缓冲并触发异步 flush。
+
+        参数说明：
+            session_id: 已解析的会话编号。
+            user_id: 当前用户编号。
+            question: 用户问题。
+            request_id: Langfuse trace 贯穿 ID（写入 agent_runs.trace_id）。
+            response: _answer_impl 的完整响应字典。
+        """
+        metadata: dict[str, Any] = {}
+        for key in (
+            "citations", "agent_runs", "web_search", "delegation_replies",
+            "matched_cases", "forecast_summary", "forecast_tips",
+            "route", "llm_status", "termination_reason",
+        ):
+            value = response.get(key)
+            if value:
+                metadata[key] = value
+        self.session_persistence.pending_message(
+            user_id, session_id, "assistant",
+            response.get("answer") or "", metadata,
+        )
+        evidence = {
+            "cases": response.get("cases") or [],
+            "chunks": response.get("chunks") or [],
+            "images": response.get("images") or [],
+        }
+        run_id = f"run-{uuid.uuid4().hex[:12]}"
+        self.session_persistence.pending_agent_run(
+            user_id=user_id,
+            session_id=session_id,
+            run_id=run_id,
+            agent_type="supervisor",
+            question=question,
+            answer=response.get("answer") or "",
+            trace_id=request_id or None,
+            evidence=evidence,
+            metadata=metadata,
+        )
+        self.session_persistence.schedule_flush(user_id, session_id)
 
     def _answer_impl(
         self,
@@ -979,6 +1093,8 @@ class SupervisorAgent:
         filters: Any | None = None,
         top_k: int = 10,
         request_id: str = "",
+        session_id: str | None = None,
+        user_id: str = "anonymous",
     ) -> Any:
         """以 SSE 事件流输出 Supervisor 调度结果（含实时 agent 执行事件）。
 
@@ -1011,6 +1127,7 @@ class SupervisorAgent:
                 response = self.answer(
                     question, filters=filters, top_k=top_k,
                     request_id=request_id, on_event=on_event, on_delta=on_delta,
+                    session_id=session_id, user_id=user_id,
                 )
                 events_q.put(("result", response))
             except BaseException as exc:  # noqa: BLE001 - 透传异常让 SSE 展示失败
@@ -1077,6 +1194,7 @@ def _compact_stream_payload(response: dict[str, Any]) -> dict[str, Any]:
     """
     payload: dict[str, Any] = {
         "question": response.get("question"),
+        "session_id": response.get("session_id"),
         "route": response.get("route"),
         "llm_used": response.get("llm_used"),
         "llm_status": response.get("llm_status"),
@@ -1127,6 +1245,7 @@ def _compact_done_payload(response: dict[str, Any]) -> dict[str, Any]:
     """
     payload: dict[str, Any] = {
         "question": response.get("question"),
+        "session_id": response.get("session_id"),
         "route": response.get("route"),
         "llm_used": response.get("llm_used"),
         "llm_status": response.get("llm_status"),

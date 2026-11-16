@@ -114,3 +114,9 @@ class QueryRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
     top_k: int = Field(default=10, ge=1, le=50)
     filters: QueryFiltersRequest | None = None
+    session_id: str | None = Field(
+        default=None,
+        max_length=64,
+        examples=[None],
+        description="会话编号；为空时后端自动创建新会话并在 done 事件回传。",
+    )

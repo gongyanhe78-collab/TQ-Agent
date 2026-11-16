@@ -42,7 +42,7 @@ def _build_supervisor(deep_agent: MagicMock | None = None) -> SupervisorAgent:
 class _EventSupervisor(SupervisorAgent):
     """覆盖 answer：先回调两条事件再返回最小响应，验证 stream_answer 事件顺序。"""
 
-    def answer(self, question, filters=None, top_k=10, request_id="", on_event=None, on_delta=None):
+    def answer(self, question, filters=None, top_k=10, request_id="", on_event=None, on_delta=None, session_id=None, user_id="anonymous"):
         if on_event is not None:
             on_event({"event_id": "e1", "type": "plan", "tool": "write_todos", "status": "running"})
             on_event({"event_id": "e1", "type": "plan", "tool": "write_todos", "status": "completed"})
@@ -58,7 +58,7 @@ class _EventSupervisor(SupervisorAgent):
 class _RaiseSupervisor(SupervisorAgent):
     """覆盖 answer：直接抛异常，验证 stream_answer 透传 worker 异常。"""
 
-    def answer(self, question, filters=None, top_k=10, request_id="", on_event=None, on_delta=None):
+    def answer(self, question, filters=None, top_k=10, request_id="", on_event=None, on_delta=None, session_id=None, user_id="anonymous"):
         raise RuntimeError("worker boom")
 
 
@@ -162,7 +162,7 @@ class TestStreamAnswerEvents(unittest.TestCase):
 class _StreamDeltaSupervisor(SupervisorAgent):
     """覆盖 answer：先回调 agent_event 与回答增量，再返回固定响应。"""
 
-    def answer(self, question, filters=None, top_k=10, request_id="", on_event=None, on_delta=None):
+    def answer(self, question, filters=None, top_k=10, request_id="", on_event=None, on_delta=None, session_id=None, user_id="anonymous"):
         if on_event is not None:
             on_event({"event_id": "e1", "type": "tool", "tool": "pg_find_cases", "status": "completed"})
         if on_delta is not None:

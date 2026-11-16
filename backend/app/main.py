@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.api.routes.auth import router as auth_router
 from app.api.routes.query import router as query_router
+from app.api.routes.sessions import router as sessions_router
 from app.agents.smart_case_match.router import router as smart_case_match_router
 from app.core.config import Settings
 from app.core.langfuse import get_langfuse, set_request_id
@@ -43,6 +44,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.include_router(auth_router)
     app.include_router(query_router)
+    app.include_router(sessions_router)
     app.include_router(smart_case_match_router)
 
     @app.middleware("http")

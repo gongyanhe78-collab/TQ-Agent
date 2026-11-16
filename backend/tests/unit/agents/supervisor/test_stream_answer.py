@@ -14,7 +14,7 @@ class FakeSupervisor(SupervisorAgent):
     def __init__(self, fixed_response: dict):
         self.fixed_response = fixed_response
 
-    def answer(self, question, filters=None, top_k=10, request_id="", on_event=None, on_delta=None):
+    def answer(self, question, filters=None, top_k=10, request_id="", on_event=None, on_delta=None, session_id=None, user_id="anonymous"):
         """返回固定响应（签名对齐 stream_answer 透传的 request_id/on_event/on_delta）。"""
         if on_event is not None:
             # 模拟一条实时执行事件，验证 agent_event 在 retrieval 之前流出。

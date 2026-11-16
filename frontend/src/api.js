@@ -141,6 +141,28 @@ export const logoutSession = async () => {
 
 export const fetchCurrentUser = async () => authFetch("/auth/me");
 
+// ---------- 会话接口（P2） ----------
+export const listSessions = async () => authFetch("/sessions");
+
+export const createSession = async (title = "") =>
+  authFetch("/sessions", { method: "POST", body: { title } });
+
+export const renameSession = async (sessionId, title) =>
+  authFetch(`/sessions/${sessionId}`, { method: "PATCH", body: { title } });
+
+export const deleteSession = async (sessionId) =>
+  authFetch(`/sessions/${sessionId}`, { method: "DELETE" });
+
+// 强制把写缓冲落库（切换/离开会话时调用，幂等）。
+export const flushSession = async (sessionId) =>
+  authFetch(`/sessions/${sessionId}/flush`, { method: "POST" });
+
+export const fetchSessionMessages = async (sessionId) =>
+  authFetch(`/sessions/${sessionId}/messages`);
+
+export const fetchSessionAgentRuns = async (sessionId) =>
+  authFetch(`/sessions/${sessionId}/agent-runs`);
+
 // 统一把后端错误转为可展示文案，避免各页面自行猜测 401、403 和 404 的语义。
 export const getApiErrorMessage = (error, fallback = "请求失败，请稍后重试") => {
   const status = Number(error?.status || error?.response?.status || 0);

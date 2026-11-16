@@ -30,6 +30,7 @@ class ServiceContainer:
         redis_client: Redis 降级封装客户端（会话热存储与写缓冲）。
         auth_service: 本地账号认证服务（访问令牌 + 刷新令牌族）。
         session_store_for: 按 user_id 构造会话仓储的工厂函数。
+        session_persistence: 会话写缓冲与异步落库（Redis pending + PG）。
         memory_service_for: 按 user_id 构造长期记忆服务的工厂函数（P4）。
         conversation_memory: 会话内短期记忆管理器（P3）。
     """
@@ -47,6 +48,7 @@ class ServiceContainer:
     redis_client: Any | None = None
     auth_service: Any | None = None
     session_store_for: Any | None = None
+    session_persistence: Any | None = None
     memory_service_for: Any | None = None
     conversation_memory: Any | None = None
 
@@ -95,10 +97,17 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
     from app.db.base import create_db_engine
     from app.db.repositories import AuthRepository
     from app.db.session_repository import SqlAlchemySessionStore
+    from app.services.session_persistence import SessionPersistence
     from app.storage.redis.client import RedisClient
     engine = create_db_engine(resolved)
     redis_client = RedisClient(resolved.redis_url, enabled=True)
     session_store_for = lambda user_id: SqlAlchemySessionStore(engine, str(user_id))
+    session_persistence = SessionPersistence(
+        session_store_for,
+        redis_client,
+        flush_idle_seconds=resolved.memory_flush_idle_seconds,
+        flush_batch_size=resolved.memory_flush_batch_size,
+    )
 
     # ---- P1 认证：访问令牌 + 刷新令牌族（本地账号，密码只存 argon2id 哈希）。 ----
     from app.security.tokens import AccessTokenService
@@ -123,6 +132,7 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
         budget=AgentBudget.from_settings(resolved),
         deep_agent=deep_agent,
         chat=chat,
+        session_persistence=session_persistence,
     )
     return ServiceContainer(
         settings=resolved,
@@ -138,4 +148,5 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
         redis_client=redis_client,
         auth_service=auth_service,
         session_store_for=session_store_for,
+        session_persistence=session_persistence,
     )

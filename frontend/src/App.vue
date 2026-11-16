@@ -13,6 +13,17 @@
   />
 
   <el-container v-else class="app-shell">
+    <SessionList
+      class="session-side"
+      :sessions="sessions"
+      :active-session-id="activeSessionId"
+      :loading="sessionLoading"
+      :collapsed="sidebarCollapsed"
+      @new-session="handleNewSession"
+      @select-session="handleSwitchSession"
+      @delete-session="handleDeleteSession"
+      @toggle-collapse="sidebarCollapsed = !sidebarCollapsed"
+    />
     <el-main class="main">
       <UserMenu class="user-menu" :user="user" @logout="handleLogout" />
       <ChatPanel
@@ -28,10 +39,18 @@
 import { onMounted, ref } from "vue";
 import { ElMessage } from "element-plus";
 import ChatPanel from "./components/ChatPanel.vue";
+import SessionList from "./components/SessionList.vue";
 import LoginScreen from "./components/auth/LoginScreen.vue";
 import UserMenu from "./components/auth/UserMenu.vue";
 import { useAuthSession } from "./components/auth/useAuthSession";
-import { getApiErrorMessage, streamQuery } from "./api";
+import {
+  deleteSession,
+  fetchSessionMessages,
+  flushSession,
+  getApiErrorMessage,
+  listSessions,
+  streamQuery,
+} from "./api";
 
 const {
   user,
@@ -45,8 +64,17 @@ const {
   logout,
 } = useAuthSession();
 
-onMounted(() => {
-  restore();
+const messages = ref([]);
+const queryLoading = ref(false);
+const sessions = ref([]);
+const activeSessionId = ref("");
+const sessionLoading = ref(false);
+const sidebarCollapsed = ref(false);
+let activeStreamController = null;
+
+onMounted(async () => {
+  const ok = await restore();
+  if (ok) loadSessions();
 });
 
 // 登录 / 注册统一入口：LoginScreen 通过 mode 区分。
@@ -58,6 +86,7 @@ const handleAuthSubmit = async (credentials) => {
     } else {
       await login(credentials);
     }
+    loadSessions();
   } catch (authError) {
     // 错误文案已由 useAuthSession 写入 error，这里只做非阻塞提示。
     ElMessage.error(getApiErrorMessage(authError, "操作失败"));
@@ -65,14 +94,106 @@ const handleAuthSubmit = async (credentials) => {
 };
 
 const handleLogout = async () => {
+  abortActiveStream();
+  await flushCurrentSession();
   await logout();
   messages.value = [];
+  sessions.value = [];
+  activeSessionId.value = "";
   queryLoading.value = false;
 };
 
-const messages = ref([]);
-const queryLoading = ref(false);
-let activeStreamController = null;
+const loadSessions = async () => {
+  sessionLoading.value = true;
+  try {
+    const data = await listSessions();
+    sessions.value = data.sessions || [];
+  } catch (error) {
+    ElMessage.error(`加载会话失败：${getApiErrorMessage(error)}`);
+  } finally {
+    sessionLoading.value = false;
+  }
+};
+
+// 强制把当前会话写缓冲落库（切换/离开/删除前调用，幂等；失败不阻塞）。
+const flushCurrentSession = async () => {
+  if (!activeSessionId.value) return;
+  try {
+    await flushSession(activeSessionId.value);
+  } catch {
+    // 落库失败不阻塞界面操作。
+  }
+};
+
+// 把数据库消息（含 metadata）映射为前端渲染所需的消息结构。
+const mapStoredMessage = (message, index = 0) => {
+  const metadata = message.metadata || {};
+  const mapped = {
+    local_id:
+      message.message_id != null ? `db-${message.message_id}` : `pending-${index}`,
+    role: message.role,
+    content: message.content,
+    status: "completed",
+    progress: null,
+  };
+  if (metadata.agent_runs?.length) mapped.agent_runs = metadata.agent_runs;
+  if (metadata.delegation_replies?.length) mapped.delegation_replies = metadata.delegation_replies;
+  if (metadata.web_search) mapped.web_search = true;
+  if (metadata.citations?.length) mapped.citations = metadata.citations;
+  if (metadata.images?.length) mapped.images = metadata.images;
+  if (metadata.matched_cases?.length) {
+    mapped.agent_type = "smart_case_match";
+    mapped.agent_result = {
+      matched_cases: metadata.matched_cases,
+      forecast_summary: metadata.forecast_summary || {},
+      forecast_tips: metadata.forecast_tips || [],
+    };
+  }
+  return mapped;
+};
+
+const loadSessionMessages = async (sessionId) => {
+  try {
+    const data = await fetchSessionMessages(sessionId);
+    messages.value = (data.messages || []).map((msg, index) =>
+      mapStoredMessage(msg, index)
+    );
+  } catch (error) {
+    messages.value = [];
+    ElMessage.error(`加载历史消息失败：${getApiErrorMessage(error)}`);
+  }
+};
+
+const handleSwitchSession = async (sessionId) => {
+  if (sessionId === activeSessionId.value || queryLoading.value) return;
+  abortActiveStream();
+  await flushCurrentSession();
+  activeSessionId.value = sessionId;
+  await loadSessionMessages(sessionId);
+};
+
+const handleNewSession = async () => {
+  if (queryLoading.value) return;
+  abortActiveStream();
+  await flushCurrentSession();
+  messages.value = [];
+  activeSessionId.value = "";
+  loadSessions();
+};
+
+const handleDeleteSession = async (sessionId) => {
+  try {
+    await deleteSession(sessionId);
+  } catch (error) {
+    ElMessage.error(`删除会话失败：${getApiErrorMessage(error)}`);
+    return;
+  }
+  if (sessionId === activeSessionId.value) {
+    activeSessionId.value = "";
+    messages.value = [];
+  }
+  loadSessions();
+};
 
 // 本地追加一条消息（无会话持久化，刷新即清空，符合一期范围）。
 const pushLocalMessage = (role, content) => {
@@ -130,7 +251,7 @@ const streamAssistantAnswer = async (question, assistantMessage) => {
   activeStreamController = controller;
   try {
     await streamQuery(
-      { question, top_k: 10, filters: null },
+      { question, top_k: 10, filters: null, session_id: activeSessionId.value || undefined },
       {
         onMetadata: (payload) => applyMetadata(assistantMessage, payload),
         onAgentEvent: (event) => {
@@ -148,9 +269,14 @@ const streamAssistantAnswer = async (question, assistantMessage) => {
         onDelta: (text) => {
           assistantMessage.content += text;
         },
-        onDone: () => {
+        onDone: (payload) => {
           assistantMessage.status = "completed";
           assistantMessage.progress = null;
+          // P2：done 事件回传 session_id，记住当前会话并刷新列表。
+          if (payload?.session_id && payload.session_id !== activeSessionId.value) {
+            activeSessionId.value = payload.session_id;
+            loadSessions();
+          }
         },
       },
       { signal: controller.signal }
@@ -200,12 +326,19 @@ defineExpose({ abortActiveStream });
   overflow: hidden;
 }
 
+.session-side {
+  flex: 0 0 236px;
+  min-height: 0;
+}
+
 .main {
+  flex: 1;
   height: 100vh;
   min-height: 0;
   min-width: 0;
   overflow: hidden;
   padding: 0;
+  position: relative;
 }
 
 .user-menu {

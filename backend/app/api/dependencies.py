@@ -101,6 +101,17 @@ def get_session_store(services: ServicesDep, user: CurrentUserDep) -> Any:
 SessionStoreDep = Annotated[Any, Depends(get_session_store)]
 
 
+def get_session_persistence(services: ServicesDep) -> Any:
+    """返回进程级会话持久化服务（Redis 写缓冲 + 异步落 PG）。"""
+    persistence = getattr(services, "session_persistence", None)
+    if persistence is None:
+        raise HTTPException(status_code=503, detail="会话持久化尚未就绪")
+    return persistence
+
+
+SessionPersistenceDep = Annotated[Any, Depends(get_session_persistence)]
+
+
 def get_memory_service(services: ServicesDep, user: CurrentUserDep) -> Any:
     """构造绑定当前用户的长期记忆服务。"""
     factory = getattr(services, "memory_service_for", None)
