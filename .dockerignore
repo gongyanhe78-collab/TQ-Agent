@@ -1,0 +1,20 @@
+# 版本库与本地缓存
+.git
+.tmp
+backups
+infra
+.pytest_cache
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+
+# 前端构建产物（容器内自行 npm ci / npm run build）
+frontend/node_modules
+frontend/dist
+
+# 敏感配置（compose 已把 .env 值注入 environment，镜像不需要 .env 文件）
+.env
+.env.*
+
+# 日志
+*.log
