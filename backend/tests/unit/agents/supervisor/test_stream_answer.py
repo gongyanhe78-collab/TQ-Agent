@@ -22,6 +22,52 @@ class FakeSupervisor(SupervisorAgent):
         return self.fixed_response
 
 
+class DeltaSupervisor(SupervisorAgent):
+    """在后台 answer 中主动推送回答增量，模拟 Deep 图级流式。"""
+
+    def __init__(self, deltas: list[str], answer: str) -> None:
+        """
+        参数说明：
+            deltas: 模拟模型边生成边推送的文本片段。
+            answer: answer() 最终返回的权威回答。
+        """
+        self.deltas = deltas
+        self.answer_text = answer
+
+    def answer(
+        self,
+        question,
+        filters=None,
+        top_k=10,
+        request_id="",
+        on_event=None,
+        on_delta=None,
+        session_id=None,
+        user_id="anonymous",
+    ):
+        """推送预置增量后返回最终响应。"""
+        for delta in self.deltas:
+            on_delta(delta)
+        return {
+            "question": question,
+            "answer": self.answer_text,
+            "route": "agent_loop",
+            "llm_used": True,
+            "llm_status": "ok",
+            "filters": {},
+            "reference_cases": [],
+            "cases": [],
+            "chunks": [],
+            "images": [],
+            "citations": [],
+            "warnings": [],
+            "slots": {},
+            "agent_runs": [],
+            "termination_reason": "completed",
+            "budget": {"steps": 0, "model_calls": 0, "tool_calls": 0},
+        }
+
+
 class StreamAnswerTest(unittest.TestCase):
     """stream_answer 应产出 retrieval → delta → done 事件序列。"""
 
@@ -81,6 +127,31 @@ class StreamAnswerTest(unittest.TestCase):
         events = list(fake.stream_answer("测试问题", top_k=5))
         deltas = [event["text"] for event in events if event["type"] == "delta"]
         self.assertEqual("".join(deltas), self.response["answer"])
+
+    def test_matching_streamed_draft_is_not_replayed(self):
+        """图级流式文本与最终 answer 一致时，不得重复切句发送。"""
+        fake = DeltaSupervisor(["权威", "回答"], "权威回答")
+        events = list(fake.stream_answer("测试问题", top_k=5))
+
+        self.assertNotIn("answer_reset", [event["type"] for event in events])
+        deltas = [event["text"] for event in events if event["type"] == "delta"]
+        self.assertEqual("".join(deltas), "权威回答")
+        self.assertEqual(deltas, ["权威", "回答"])
+
+    def test_mismatched_streamed_draft_is_reset_and_replayed(self):
+        """Deep 路径降级后，页面草稿必须清空并重放最终权威回答。"""
+        fake = DeltaSupervisor(["不可信", "草稿"], "最终权威回答。")
+        events = list(fake.stream_answer("测试问题", top_k=5))
+        types = [event["type"] for event in events]
+
+        self.assertIn("answer_reset", types)
+        reset_index = types.index("answer_reset")
+        replayed = [
+            event["text"]
+            for event in events[reset_index + 1:]
+            if event["type"] == "delta"
+        ]
+        self.assertEqual("".join(replayed), "最终权威回答。")
 
 
 class SplitSentencesTest(unittest.TestCase):

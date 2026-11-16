@@ -395,6 +395,7 @@ def build_production_agent(
     """
     from deepagents import create_deep_agent
     from langchain.agents.middleware import TodoListMiddleware
+    from app.agents.harness.stream_model_middleware import StreamModelMiddleware
 
     # 模型分层：主 Agent 用更强的模型（意图识别/规划），子 Agent 用默认对话模型。
     # dashscope_supervisor_model 为空/不可用时回退到 dashscope_chat_model，保证可用。
@@ -425,7 +426,7 @@ def build_production_agent(
         middleware=[TodoListMiddleware(
             system_prompt=_WRITE_TODOS_SYSTEM_PROMPT,
             tool_description=_WRITE_TODOS_TOOL_DESCRIPTION,
-        )],
+        ), StreamModelMiddleware()],
         subagents=subagents,
         system_prompt=_PRODUCTION_SYSTEM_PROMPT,
         name="risk_supervisor_deep_agent",

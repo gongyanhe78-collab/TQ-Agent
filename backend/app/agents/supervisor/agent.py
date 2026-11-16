@@ -13,7 +13,9 @@ import queue
 import re
 import threading
 import uuid
+from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -28,6 +30,7 @@ from app.agents.supervisor.dispatch import (
 )
 from app.agents.supervisor.evidence import judge_evidence_sufficient
 from app.agents.supervisor.state import AgentState
+from app.agents.harness.stream_model_middleware import stream_emit
 from app.core.langfuse import (
     a_route_scope,
     build_langchain_callback,
@@ -196,6 +199,7 @@ class SupervisorAgent:
         session_persistence: Any | None = None,
         conversation_memory: Any | None = None,
         memory_service: Any | None = None,
+        general_agent: Any | None = None,
     ) -> None:
         self.settings = settings
         self.retrieval = retrieval
@@ -208,6 +212,8 @@ class SupervisorAgent:
         self.deep_agent = deep_agent
         # 聊天客户端：用于 LLM 意图分类兜底（规则未命中时判断是否相似个例）。
         self.chat = chat
+        # 开放域联网主 Agent：处理非本地知识库问题，支持 write_todos 与独立搜索。
+        self.general_agent = general_agent
         # P2 会话持久化：Redis 写缓冲 + 异步 flush PG；None 表示不落库。
         self.session_persistence = session_persistence
         # P3 短期记忆：按 user_id 构造 ConversationMemoryManager 的工厂；None 表示不启用。
@@ -537,7 +543,13 @@ class SupervisorAgent:
                 "source": decision.source,
             })
         if decision.verdict == "unrelated" and self.settings.web_search_enabled:
-            return self._answer_general(question, decision, tracker)
+            return self._answer_general(
+                question,
+                decision,
+                tracker,
+                on_event=on_event,
+                on_delta=on_delta,
+            )
         intent = parse_query_intent(
             question,
             explicit_filters=filters,
@@ -638,6 +650,8 @@ class SupervisorAgent:
         question: str,
         decision: Any,
         tracker: BudgetTracker,
+        on_event: Any | None = None,
+        on_delta: Any | None = None,
     ) -> dict[str, Any]:
         """开放域联网搜索回答：不携带 KB 上下文，构造与现有响应兼容的结构。
 
@@ -648,6 +662,21 @@ class SupervisorAgent:
         返回：
             标准响应字典：route=general_chat、web_search=true。
         """
+        if self.general_agent is not None:
+            try:
+                planned = self._run_general_agent(
+                    question,
+                    decision,
+                    tracker,
+                    on_event=on_event,
+                    on_delta=on_delta,
+                )
+                if planned is not None:
+                    return planned
+            except Exception:
+                # 开放域图失败时继续走旧版单次联网回答，保证服务可用。
+                pass
+
         answer = ""
         llm_used = False
         llm_status = "unavailable"
@@ -707,6 +736,100 @@ class SupervisorAgent:
             "agent": "supervisor",
             "reason": decision.reason,
         }]
+        return self._finalize(response, slots, tracker, runs, "completed")
+
+    def _run_general_agent(
+        self,
+        question: str,
+        decision: Any,
+        tracker: BudgetTracker,
+        *,
+        on_event: Any | None = None,
+        on_delta: Any | None = None,
+    ) -> dict[str, Any] | None:
+        """执行开放域规划 Agent，并实时转发规划、工具和回答事件。
+
+        参数说明：
+            question: 非本地知识库问题。
+            decision: 相关性判定结果。
+            tracker: 当前请求预算计数器。
+            on_event: 可选实时 Agent 事件回调。
+            on_delta: 可选最终回答增量回调。
+        返回：
+            标准响应字典；图未生成有效回答时返回 None 以触发旧路径回退。
+        """
+        tracker.check()
+        tracker.steps += 1
+        now = datetime.now(ZoneInfo("Asia/Shanghai"))
+        task_text = (
+            f"当前日期：{now.strftime('%Y-%m-%d')}\n"
+            "当前时区：Asia/Shanghai\n"
+            f"用户问题：{question}"
+        )
+        callbacks: list[Any] = []
+        handler = build_langchain_callback(self.settings)
+        if handler is not None:
+            callbacks.append(handler)
+        event_handler: AgentEventCallbackHandler | None = None
+        if on_event is not None:
+            event_handler = AgentEventCallbackHandler(on_event)
+            callbacks.append(event_handler)
+        with a_route_scope():
+            with stream_emit(on_delta):
+                result = self.general_agent.invoke(
+                    {"messages": [HumanMessage(content=task_text)]},
+                    config={"callbacks": callbacks},
+                )
+        flush_langfuse()
+        messages = result.get("messages") or []
+        answer = _extract_final_answer(messages)
+        if not answer.strip():
+            return None
+        runs = list(event_handler.events) if event_handler is not None else []
+        tracker.model_calls += sum(
+            1 for item in runs
+            if item.get("type") == "generating" and item.get("status") == "completed"
+        )
+        tracker.tool_calls += sum(
+            1 for item in runs
+            if item.get("type") in {"plan", "tool"}
+            and item.get("status") == "completed"
+        )
+        sources = _extract_general_sources(messages)
+        response = {
+            "question": question,
+            "answer": answer,
+            "route": "general_chat",
+            "llm_used": True,
+            "llm_status": "called_with_web_search",
+            "web_search": True,
+            "filters": {},
+            "reference_cases": [],
+            "cases": [],
+            "chunks": [],
+            "images": [],
+            "citations": [
+                {
+                    "citation_id": f"W{index}",
+                    "title": source.get("title") or source.get("url") or "联网来源",
+                    "url": source.get("url") or "",
+                    "observed_at": source.get("observed_at") or "",
+                    "evidence_type": "web",
+                }
+                for index, source in enumerate(sources[:12], start=1)
+            ],
+            "warnings": ["该问题与本地知识库无关，已启用联网搜索回答。"],
+            "counts": None,
+            "delegation_replies": [],
+            "matched_cases": [],
+            "forecast_summary": {},
+            "forecast_tips": [],
+        }
+        slots = {
+            "route": "general_chat",
+            "relevance": decision.__dict__,
+            "planner": "general_web_agent",
+        }
         return self._finalize(response, slots, tracker, runs, "completed")
 
     def _chat_available(self) -> bool:
@@ -1042,7 +1165,11 @@ class SupervisorAgent:
 
             # 2) 组装委派任务并调用 Deep Agents 图（plan + 子 Agent 委派）。
             task_text = _compose_deep_task(question, state)
-            graph_result = self._invoke_deep_graph(task_text, on_event=on_event)
+            graph_result = self._invoke_deep_graph(
+                task_text,
+                on_event=on_event,
+                on_delta=on_delta,
+            )
             # 3) 从图输出消息提取计划步骤、委派记录与结构化证据。
             plan_steps, delegation_runs, evidence = _extract_deep_evidence(graph_result)
             # 流式场景：以实时回调收集的事件作为权威 runs（含子 Agent 内部工具调用），
@@ -1129,12 +1256,15 @@ class SupervisorAgent:
             return self._run_agent_loop(
                 question, filters, top_k, slots, fast, tracker,
                 extra_warning=f"Deep 预检/图调用异常：{type(exc).__name__}: {exc}",
+                on_event=on_event,
+                on_delta=on_delta,
             )
 
     def _invoke_deep_graph(
         self,
         task_text: str,
         on_event: Any | None = None,
+        on_delta: Any | None = None,
     ) -> dict[str, Any]:
         """调用 Deep Agents 图；A 路线开启时挂 Langfuse callback 展开图内 span。
 
@@ -1142,6 +1272,7 @@ class SupervisorAgent:
             task_text: 委派任务全文（_compose_deep_task 生成）。
             on_event: 可选实时事件回调；提供时额外挂 AgentEventCallbackHandler，
                       并把收集到的执行事件以 "agent_events" 键随结果返回。
+            on_delta: 可选回答增量回调；Deep 主 Agent 图内模型执行时逐块转发。
         返回：
             graph.invoke() 的 {"messages": [...]}；提供 on_event 时额外含 agent_events。
         """
@@ -1155,15 +1286,17 @@ class SupervisorAgent:
             callbacks.append(event_handler)
         if not callbacks:
             # 未启用 A 路线且非流式：保持原有调用方式（LangGraph 自动生成 callback）。
-            result = self.deep_agent.invoke(
-                {"messages": [HumanMessage(content=task_text)]}
-            )
+            with stream_emit(on_delta):
+                result = self.deep_agent.invoke(
+                    {"messages": [HumanMessage(content=task_text)]}
+                )
         else:
             with a_route_scope():
-                result = self.deep_agent.invoke(
-                    {"messages": [HumanMessage(content=task_text)]},
-                    config={"callbacks": callbacks},
-                )
+                with stream_emit(on_delta):
+                    result = self.deep_agent.invoke(
+                        {"messages": [HumanMessage(content=task_text)]},
+                        config={"callbacks": callbacks},
+                    )
             # 主动冲刷，让 deep 图内的 span 尽快导出可见。
             flush_langfuse()
         if event_handler is not None:
@@ -1327,6 +1460,7 @@ class SupervisorAgent:
         events_q: queue.Queue = queue.Queue()
         # 标记本次是否已通过真流式推送过回答增量：已流式时收尾不再切句重发。
         streamed = {"flag": False}
+        streamed_parts: list[str] = []
 
         def on_event(record: dict[str, Any]) -> None:
             events_q.put(("event", record))
@@ -1334,6 +1468,7 @@ class SupervisorAgent:
         def on_delta(text: str) -> None:
             # 第三层：普通/agent-loop 路径合成阶段边生成边推 delta。
             streamed["flag"] = True
+            streamed_parts.append(text)
             events_q.put(("delta", text))
 
         def run() -> None:
@@ -1363,11 +1498,21 @@ class SupervisorAgent:
                 response = payload
                 break
             else:
+                if streamed_parts:
+                    yield {"type": "answer_reset"}
                 raise payload
         yield {"type": "retrieval", **_compact_stream_payload(response)}
-        # 未走真流式（deep 图等路径）时保持原有切句打字机效果。
-        if not streamed["flag"]:
-            answer = response.get("answer") or ""
+        answer = response.get("answer") or ""
+        # 图级流式可能先生成草稿、随后因降级而替换最终回答；对账不一致时
+        # 先清空页面草稿，再重放权威 answer，避免残留错误半截内容。
+        draft = "".join(streamed_parts).strip()
+        if streamed["flag"] and draft != answer.strip():
+            yield {"type": "answer_reset"}
+            for part in _split_answer_sentences(answer):
+                if part.strip():
+                    yield {"type": "delta", "text": part}
+        elif not streamed["flag"]:
+            # 未走真流式（非 Deep 或模型不可用）时保持切句回放。
             for part in _split_answer_sentences(answer):
                 if part.strip():
                     yield {"type": "delta", "text": part}
@@ -2019,4 +2164,37 @@ def _extract_final_answer(messages: list[Any]) -> str:
         ):
             return str(message.content)
     return ""
+
+
+def _extract_general_sources(messages: list[Any]) -> list[dict[str, Any]]:
+    """从开放域工具消息中提取去重后的来源。
+
+    参数说明：
+        messages: 开放域 Agent 图返回的消息列表。
+    返回：
+        title/url/observed_at 来源字典列表，按首次出现顺序去重。
+    """
+    result: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for message in messages:
+        if not isinstance(message, ToolMessage):
+            continue
+        if str(getattr(message, "name", "") or "") != "web_search":
+            continue
+        try:
+            payload = json.loads(str(message.content or "{}"))
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        for source in payload.get("sources") or []:
+            if not isinstance(source, dict):
+                continue
+            url = str(source.get("url") or "")
+            key = url or str(source.get("title") or "")
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            result.append(source)
+    return result
 

@@ -310,6 +310,10 @@ const streamAssistantAnswer = async (question, assistantMessage) => {
         onDelta: (text) => {
           assistantMessage.content += text;
         },
+        onAnswerReset: () => {
+          // 仅异常/降级路径触发，避免把不可信草稿与最终 answer 混在一起。
+          assistantMessage.content = "";
+        },
         onDone: (payload) => {
           assistantMessage.status = "completed";
           assistantMessage.progress = null;

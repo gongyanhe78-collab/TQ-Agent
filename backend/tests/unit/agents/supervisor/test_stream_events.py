@@ -11,6 +11,7 @@ from app.agents.supervisor.agent import (
     _callback_agent_label,
     _parse_callback_inputs,
 )
+from app.agents.harness.stream_model_middleware import current_stream_emit
 from app.core.config import Settings
 
 
@@ -286,6 +287,28 @@ class TestInvokeDeepGraphEvents(unittest.TestCase):
         self.assertFalse(
             any(isinstance(cb, AgentEventCallbackHandler) for cb in callbacks)
         )
+
+    def test_on_delta_is_visible_inside_graph_invoke(self) -> None:
+        """deep_agent.invoke 执行期间必须能看到本轮 emit，且结束后自动复位。"""
+        deep_agent = MagicMock()
+        emitted: list[str] = []
+        seen: list[object] = []
+
+        def invoke(*args, **kwargs):
+            """记录图调用期间 ContextVar 中的回调。"""
+            seen.append(current_stream_emit())
+            return {"messages": []}
+
+        deep_agent.invoke.side_effect = invoke
+        supervisor = _build_supervisor(deep_agent=deep_agent)
+
+        supervisor._invoke_deep_graph("任务", on_delta=emitted.append)
+
+        self.assertEqual(len(seen), 1)
+        self.assertIsNotNone(seen[0])
+        seen[0]("流式")
+        self.assertEqual(emitted, ["流式"])
+        self.assertIsNone(current_stream_emit())
 
 
 if __name__ == "__main__":

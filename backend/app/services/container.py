@@ -44,6 +44,7 @@ class ServiceContainer:
     milvus_agent: Any
     object_agent: Any
     deep_agent: Any | None = None
+    general_agent: Any | None = None
     engine: Any | None = None
     redis_client: Any | None = None
     auth_service: Any | None = None
@@ -92,6 +93,10 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
             embedding_client=embedding,
             reranker=reranker,
         )
+    general_agent = None
+    if resolved.dashscope_api_key:
+        from app.agents.harness.general_web_agent import build_general_web_agent
+        general_agent = build_general_web_agent(resolved, chat)
 
     # ---- P0 数据层：SQLAlchemy 引擎、Redis 客户端与按用户隔离的会话仓储。 ----
     from app.db.base import create_db_engine
@@ -162,6 +167,7 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
         session_persistence=session_persistence,
         conversation_memory=conversation_memory_for,
         memory_service=memory_service_for,
+        general_agent=general_agent,
     )
     return ServiceContainer(
         settings=resolved,
@@ -173,6 +179,7 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
         milvus_agent=milvus_agent,
         object_agent=object_agent,
         deep_agent=deep_agent,
+        general_agent=general_agent,
         engine=engine,
         redis_client=redis_client,
         auth_service=auth_service,

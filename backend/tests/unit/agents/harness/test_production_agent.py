@@ -14,6 +14,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 from langchain_core.tools import tool
 
 from app.agents.harness import build_production_agent, build_subagent_specs
+from app.agents.harness.stream_model_middleware import (
+    StreamModelMiddleware,
+    stream_emit,
+)
 from app.core.config import Settings
 
 
@@ -36,6 +40,30 @@ class _FakeClient:
         if callable(item):
             return item(messages or [])
         return item
+
+    def stream_chat(self, messages, tools=None, temperature: float = 0.1, model=None):
+        """把 chat() 预置响应转换为流式块，供主 Agent 流式中间件测试使用。"""
+        response = self.chat(
+            messages=messages,
+            tools=tools,
+            temperature=temperature,
+            model=model,
+        )
+        content = str(response.get("content") or "")
+        if content:
+            yield {
+                "content": content,
+                "tool_calls": None,
+                "usage": None,
+                "finish_reason": None,
+            }
+        for index, item in enumerate(response.get("tool_calls") or []):
+            yield {
+                "content": "",
+                "tool_calls": [{**item, "index": index}],
+                "usage": None,
+                "finish_reason": "tool_calls",
+            }
 
 
 def _tool_call(name: str, args: dict, call_id: str) -> dict:
@@ -195,6 +223,9 @@ class TestSubagentSpecs(unittest.TestCase):
         )
         for spec in specs:
             self.assertEqual(spec["mode"], "isolated")
+            self.assertFalse(
+                any(isinstance(mw, StreamModelMiddleware) for mw in spec["middleware"])
+            )
 
 
 class TestProductionAgent(unittest.TestCase):
@@ -251,6 +282,22 @@ class TestProductionAgent(unittest.TestCase):
         )
         self.assertIn("共发生 6 次", final_content)
 
+    def test_main_agent_final_answer_enters_stream_emit(self) -> None:
+        """编译图真实 invoke 时，主 Agent 最终正文应经中间件进入 emit。"""
+        client = _FakeClient([
+            {"content": "这是主 Agent 的最终流式回答。", "tool_calls": []},
+        ])
+        agent = build_production_agent(_settings(), client, _fake_tools())
+        received: list[str] = []
+
+        with stream_emit(received.append):
+            out = agent.invoke({
+                "messages": [{"role": "user", "content": "请给出最终分析"}],
+            })
+
+        self.assertEqual("".join(received), "这是主 Agent 的最终流式回答。")
+        self.assertEqual(out["messages"][-1].content, "这是主 Agent 的最终流式回答。")
+
 
 class TestSharedClientWiring(unittest.TestCase):
     """build_production_agent 应复用进程级共享客户端，避免 deep 图内重复建连。"""
@@ -304,7 +351,7 @@ class TestChineseTodoPrompt(unittest.TestCase):
         self.assertIn("最终答案用中文", _WRITE_TODOS_TOOL_DESCRIPTION)
 
     def test_build_production_agent_uses_custom_todo_middleware(self) -> None:
-        """build_production_agent 应把自定义提示传给 TodoListMiddleware。"""
+        """生产图应同时挂自定义 TodoListMiddleware 与主 Agent 流式中间件。"""
         from app.agents.harness.deep_agents_runtime import (
             _WRITE_TODOS_SYSTEM_PROMPT,
             _WRITE_TODOS_TOOL_DESCRIPTION,
@@ -312,10 +359,13 @@ class TestChineseTodoPrompt(unittest.TestCase):
         with patch("deepagents.create_deep_agent") as mock_create:
             build_production_agent(_settings(), _FakeClient([]), _fake_tools())
         middleware = mock_create.call_args.kwargs["middleware"]
-        self.assertEqual(len(middleware), 1)
-        mw = middleware[0]
+        self.assertEqual(len(middleware), 2)
+        mw = next(item for item in middleware if hasattr(item, "system_prompt"))
         self.assertEqual(mw.system_prompt, _WRITE_TODOS_SYSTEM_PROMPT)
         self.assertEqual(mw.tool_description, _WRITE_TODOS_TOOL_DESCRIPTION)
+        self.assertTrue(
+            any(isinstance(item, StreamModelMiddleware) for item in middleware)
+        )
 
     def test_production_prompt_has_cross_turn_rule(self) -> None:
         """方案4：_PRODUCTION_SYSTEM_PROMPT 应包含跨轮指代白名单规则。"""

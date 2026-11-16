@@ -220,6 +220,10 @@ const parseSseEvent = async (event, handlers) => {
     // 主动让出一个浏览器渲染帧，避免连续 SSE 小块都在同一轮微任务中合并显示。
     await new Promise((resolve) => setTimeout(resolve, 0));
   }
+  if (data.type === "answer_reset") {
+    // 异常/降级对账：清空中途流式草稿，等待后端重放最终权威回答。
+    handlers.onAnswerReset?.();
+  }
   if (data.type === "done") await handlers.onDone?.(data);
   if (data.type === "error") {
     const error = new Error(data.message || "回答生成失败");
