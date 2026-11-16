@@ -165,6 +165,7 @@ class SupervisorAgent:
         chat: Any | None = None,
         session_persistence: Any | None = None,
         conversation_memory: Any | None = None,
+        memory_service: Any | None = None,
     ) -> None:
         self.settings = settings
         self.retrieval = retrieval
@@ -181,6 +182,8 @@ class SupervisorAgent:
         self.session_persistence = session_persistence
         # P3 短期记忆：按 user_id 构造 ConversationMemoryManager 的工厂；None 表示不启用。
         self.conversation_memory = conversation_memory
+        # P4 长期记忆：按 user_id 构造 MemoryService 的工厂（画像缓存 + PG + Milvus）。
+        self.memory_service = memory_service
 
     def answer(
         self,
@@ -224,6 +227,17 @@ class SupervisorAgent:
                 )
             except Exception as exc:  # noqa: BLE001 - 记忆读取失败不阻塞问答
                 LOGGER.warning("[memory] 读取会话记忆失败: %s", exc)
+        # P4：读取长期记忆画像文本（Redis 画像缓存优先、PG 回源；异常降级为空）。
+        if self.memory_service is not None:
+            try:
+                profile_text = (
+                    self.memory_service(str(user_id)).context_text_for_user(str(user_id))
+                    or ""
+                )
+                if profile_text:
+                    memory_packet["profile_text"] = profile_text
+            except Exception as exc:  # noqa: BLE001 - 记忆读取失败不阻塞问答
+                LOGGER.warning("[memory] 读取长期记忆失败: %s", exc)
         if resolved_session_id and self.session_persistence is not None:
             try:
                 self.session_persistence.pending_message(
@@ -288,6 +302,12 @@ class SupervisorAgent:
                 )
             except Exception as exc:  # noqa: BLE001 - 记忆写入失败不阻塞回答
                 LOGGER.warning("[memory] 写入会话记忆失败: %s", exc)
+        # P4：从本轮用户消息提取长期记忆候选（偏好/区域/习惯）并落 PG。
+        if self.memory_service is not None:
+            try:
+                self._ingest_long_term_memory(resolved_session_id, user_id, question)
+            except Exception as exc:  # noqa: BLE001 - 长期记忆写入失败不阻塞回答
+                LOGGER.warning("[memory] 写入长期记忆候选失败: %s", exc)
         response["session_id"] = resolved_session_id
         return response
 
@@ -402,6 +422,30 @@ class SupervisorAgent:
             "run_id": run_id,
         }
         self.conversation_memory(str(user_id)).refresh(session_id, turn)
+
+    def _ingest_long_term_memory(
+        self,
+        session_id: str | None,
+        user_id: str,
+        question: str,
+    ) -> None:
+        """从用户消息提取长期记忆候选并落 PG（Redis 画像缓存联动失效）。
+
+        参数说明：
+            session_id: 会话编号（为空时跳过）。
+            user_id: 当前用户编号。
+            question: 用户问题文本。
+        """
+        if not session_id:
+            return
+        service = self.memory_service(str(user_id))
+        candidates = service.extract_candidates(
+            user_id=user_id,
+            session_id=session_id,
+            messages=[{"role": "user", "content": question}],
+        )
+        if candidates:
+            service.ingest_candidates(user_id, candidates)
 
     def _extract_memory_case_refs(self, response: dict[str, Any]) -> list[dict[str, Any]]:
         """从响应中提取去重后的个例引用（cases 与 matched_cases 合并）。
@@ -1642,6 +1686,13 @@ def _compose_deep_task(question: str, state: AgentState) -> str:
                 "若用户指代这些个例（如「这8次/上述个例」），"
                 "请直接复用上述 case_ids 取详情，不要重新全库检索。"
             )
+        lines.append("")
+    # P4：注入长期记忆画像（用户偏好/关注区域/分析习惯）。
+    profile_text = str((memory_packet.get("profile_text") or "")).strip()
+    if profile_text:
+        lines.append("")
+        lines.append("【用户画像与长期偏好】")
+        lines.append(profile_text)
         lines.append("")
     # M1：无论 route 是否 similar_cases，都注入子 Agent 触发场景说明，
     # 把"是否需要相似个例参考"的判断权交给主 Agent（不依赖硬编码关键词）。

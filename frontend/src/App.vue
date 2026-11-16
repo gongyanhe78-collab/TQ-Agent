@@ -25,13 +25,19 @@
       @toggle-collapse="sidebarCollapsed = !sidebarCollapsed"
     />
     <el-main class="main">
-      <UserMenu class="user-menu" :user="user" @logout="handleLogout" />
+      <UserMenu
+        class="user-menu"
+        :user="user"
+        @logout="handleLogout"
+        @memories="memoryDialogVisible = true"
+      />
       <ChatPanel
         :messages="messages"
         :loading="queryLoading"
         @query="handleQuery"
       />
     </el-main>
+    <MemoryManager :visible="memoryDialogVisible" @close="memoryDialogVisible = false" />
   </el-container>
 </template>
 
@@ -42,6 +48,7 @@ import ChatPanel from "./components/ChatPanel.vue";
 import SessionList from "./components/SessionList.vue";
 import LoginScreen from "./components/auth/LoginScreen.vue";
 import UserMenu from "./components/auth/UserMenu.vue";
+import MemoryManager from "./components/MemoryManager.vue";
 import { useAuthSession } from "./components/auth/useAuthSession";
 import {
   deleteSession,
@@ -70,6 +77,7 @@ const sessions = ref([]);
 const activeSessionId = ref("");
 const sessionLoading = ref(false);
 const sidebarCollapsed = ref(false);
+const memoryDialogVisible = ref(false);
 let activeStreamController = null;
 
 onMounted(async () => {

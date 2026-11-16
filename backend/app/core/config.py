@@ -143,6 +143,7 @@ class Settings:
     memory_token_budget: int
     memory_reserve_ratio: float
     memory_recent_turn_limit: int
+    memory_profile_ttl_seconds: int
 
     @classmethod
     def from_env(cls, dotenv_path: Path | None = PROJECT_ROOT / ".env") -> "Settings":
@@ -265,6 +266,7 @@ class Settings:
             memory_token_budget=_env_int("MEMORY_TOKEN_BUDGET", 6000),
             memory_reserve_ratio=_env_float("MEMORY_RESERVE_RATIO", 0.30),
             memory_recent_turn_limit=_env_int("MEMORY_RECENT_TURN_LIMIT", 6),
+            memory_profile_ttl_seconds=_env_int("MEMORY_PROFILE_TTL_SECONDS", 1800),
         )
 
     @property

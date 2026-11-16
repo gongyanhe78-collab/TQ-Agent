@@ -157,6 +157,15 @@ export const deleteSession = async (sessionId) =>
 export const flushSession = async (sessionId) =>
   authFetch(`/sessions/${sessionId}/flush`, { method: "POST" });
 
+// ---------- 长期记忆接口（P4） ----------
+export const listMemories = async () => authFetch("/memories");
+
+export const updateMemory = async (memoryId, payload) =>
+  authFetch(`/memories/${memoryId}`, { method: "PATCH", body: payload });
+
+export const deleteMemory = async (memoryId) =>
+  authFetch(`/memories/${memoryId}`, { method: "DELETE" });
+
 export const fetchSessionMessages = async (sessionId) =>
   authFetch(`/sessions/${sessionId}/messages`);
 

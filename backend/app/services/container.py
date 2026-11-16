@@ -31,7 +31,7 @@ class ServiceContainer:
         auth_service: 本地账号认证服务（访问令牌 + 刷新令牌族）。
         session_store_for: 按 user_id 构造会话仓储的工厂函数。
         session_persistence: 会话写缓冲与异步落库（Redis pending + PG）。
-        memory_service_for: 按 user_id 构造长期记忆服务的工厂函数（P4）。
+        memory_service_for: 按 user_id 构造长期记忆服务的工厂函数（P4，Redis 画像缓存 + PG 权威 + Milvus 索引）。
         conversation_memory_for: 按 user_id 构造会话内短期记忆管理器的工厂函数（P3）。
     """
 
@@ -110,6 +110,21 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
         flush_batch_size=resolved.memory_flush_batch_size,
     )
 
+    # ---- P4 长期记忆：Redis 画像缓存 + PG 权威 + Milvus 可重建索引。 ----
+    from app.repositories.memory_repository import MemoryRepository
+    from app.services.memory_service import MemoryService
+    from app.services.vector.milvus_memory_store import MilvusMemoryStore
+    milvus_memory_store = MilvusMemoryStore(resolved)
+    memory_service_for = (
+        lambda user_id: MemoryService(
+            repository=MemoryRepository(engine),
+            vector_store=milvus_memory_store,
+            redis_client=redis_client,
+            embedding_client=embedding,
+            profile_ttl_seconds=resolved.memory_profile_ttl_seconds,
+        )
+    )
+
     # ---- P3 短期记忆：按 user_id 构造会话内记忆管理器（Redis 热 + PG 权威）。 ----
     conversation_memory_for = (
         lambda user_id: ConversationMemoryManager(
@@ -146,6 +161,7 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
         chat=chat,
         session_persistence=session_persistence,
         conversation_memory=conversation_memory_for,
+        memory_service=memory_service_for,
     )
     return ServiceContainer(
         settings=resolved,
@@ -162,5 +178,6 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
         auth_service=auth_service,
         session_store_for=session_store_for,
         session_persistence=session_persistence,
+        memory_service_for=memory_service_for,
         conversation_memory_for=conversation_memory_for,
     )

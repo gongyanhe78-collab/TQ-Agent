@@ -1,5 +1,5 @@
-"""长期记忆权威仓储：所有读、删、重建来源都强制绑定 user_id。"""
-
+# -*- coding: utf-8 -*-
+"""长期记忆权威仓储：所有读、写、删、重建来源都强制绑定 user_id。"""
 from __future__ import annotations
 
 from datetime import UTC, datetime
@@ -10,7 +10,7 @@ from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
 from app.db.base import utc_now
-from app.db.models import MemoryItem
+from app.db.models import MemoryItem, UserProfile
 
 
 def _as_utc(value: datetime | None) -> datetime | None:
@@ -26,11 +26,16 @@ def _iso(value: datetime | None) -> str | None:
     return normalized.isoformat() if normalized else None
 
 
+def _normalize_content(content: str) -> str:
+    """规范化记忆正文，用于候选去重（折叠空白）。"""
+    return "".join(str(content or "").split())
+
+
 class MemoryRepository:
-    """通过 SQLAlchemy 访问长期记忆事实，不依赖 FastAPI。
+    """通过 SQLAlchemy 访问长期记忆事实与用户画像，不依赖 FastAPI。
 
     参数说明：
-        engine: SQLAlchemy 引擎。
+        engine: SQLAlchemy 引擎；所有查询都绑定 user_id，跨用户访问返回空/False。
     """
 
     def __init__(self, engine: Engine) -> None:
@@ -107,7 +112,7 @@ class MemoryRepository:
         user_id: str,
         limit: int = 50,
     ) -> list[dict[str, Any]]:
-        """列出当前用户的候选记忆，供异步确认流程使用。"""
+        """列出当前用户的候选记忆，供确认流程使用。"""
         with Session(self.engine) as session:
             rows = session.scalars(
                 select(MemoryItem)
@@ -121,64 +126,208 @@ class MemoryRepository:
             )
             return [self._memory_dict(row) for row in rows]
 
-    def list_all(self, user_id: str, limit: int = 50) -> list[dict[str, Any]]:
-        """列出当前用户全部未删除记忆（active + candidate，按更新时间倒序）。"""
+    def list_all(
+        self,
+        user_id: str,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        """记忆管理页：active 与 candidate 合并展示（active 优先）。"""
+        active = self.list_active(user_id, limit=max(1, int(limit)))
+        candidates = self.list_candidates(
+            user_id, limit=max(1, int(limit) - len(active))
+        )
+        return [*active, *candidates]
+
+    def find_by_content(
+        self,
+        user_id: str,
+        content: str,
+    ) -> dict[str, Any] | None:
+        """按规范化内容精确匹配未删除记忆，用于候选去重与激活计数。"""
+        normalized = _normalize_content(content)
+        if not normalized:
+            return None
         with Session(self.engine) as session:
             rows = session.scalars(
-                select(MemoryItem)
-                .where(
+                select(MemoryItem).where(
                     MemoryItem.user_id == str(user_id),
                     MemoryItem.deleted_at.is_(None),
                 )
-                .order_by(MemoryItem.updated_at.desc())
-                .limit(max(1, int(limit)))
             )
-            return [self._memory_dict(row) for row in rows]
+            for row in rows:
+                if _normalize_content(row.content) == normalized:
+                    return self._memory_dict(row)
+            return None
 
-    def set_status(self, user_id: str, memory_id: str, status: str) -> dict[str, Any] | None:
-        """更新记忆状态（候选→激活等），跨用户返回 None。"""
+    def soft_delete(self, user_id: str, memory_id: str) -> bool:
+        """软删除当前用户记忆并保留最小审计信息。"""
+        now = utc_now()
+        with Session(self.engine) as session:
+            row = self._memory(session, user_id, memory_id)
+            if row is None:
+                return False
+            row.status = "deleted"
+            row.deleted_at = now
+            row.updated_at = now
+            session.commit()
+            return True
+
+    def update_status(
+        self,
+        user_id: str,
+        memory_id: str,
+        status: str,
+        now: datetime | None = None,
+    ) -> bool:
+        """更新当前用户记忆状态，跨用户访问返回 False。"""
+        updated_at = now or utc_now()
+        with Session(self.engine) as session:
+            row = self._memory(session, user_id, memory_id)
+            if row is None:
+                return False
+            row.status = str(status)
+            row.updated_at = updated_at
+            session.commit()
+            return True
+
+    def set_status(
+        self,
+        user_id: str,
+        memory_id: str,
+        status: str,
+    ) -> dict[str, Any] | None:
+        """更新记忆状态（候选→激活等），跨用户返回 None（兼容既有调用方）。"""
+        if not self.update_status(user_id, memory_id, status):
+            return None
+        return self.get(user_id, memory_id)
+
+    def update_content(
+        self,
+        user_id: str,
+        memory_id: str,
+        *,
+        content: str | None = None,
+        memory_type: str | None = None,
+        confidence: float | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        """修改当前用户记忆正文/类型/置信度/元数据，返回更新后的安全字段。"""
         with Session(self.engine) as session:
             row = self._memory(session, user_id, memory_id)
             if row is None:
                 return None
-            row.status = str(status)
+            if content is not None:
+                row.content = str(content)
+            if memory_type is not None:
+                row.memory_type = str(memory_type)
+            if confidence is not None:
+                row.confidence = max(0.0, min(1.0, float(confidence)))
+            if metadata is not None:
+                merged = dict(row.memory_metadata or {})
+                merged.update({str(k): v for k, v in metadata.items()})
+                row.memory_metadata = merged
             row.updated_at = utc_now()
             session.commit()
             return self._memory_dict(row)
 
-    def soft_delete(self, user_id: str, memory_id: str) -> bool:
-        """软删除当前用户记忆并保留最小审计信息。"""
+    def rebuildable_active(
+        self,
+        user_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """返回可重建记忆索引的全部 active 记忆，供向量重建使用。"""
         with Session(self.engine) as session:
-            row = self._memory(session, user_id, memory_id)
-            if row is None or row.deleted_at is not None:
-                return False
-            row.deleted_at = utc_now()
-            row.updated_at = utc_now()
-            session.commit()
-            return True
+            query = select(MemoryItem).where(
+                MemoryItem.status == "active",
+                MemoryItem.deleted_at.is_(None),
+            )
+            if user_id:
+                query = query.where(MemoryItem.user_id == str(user_id))
+            rows = session.scalars(query.order_by(MemoryItem.updated_at.desc()))
+            return [self._memory_dict(row) for row in rows]
 
-    def _memory(self, session: Session, user_id: str, memory_id: str) -> MemoryItem | None:
-        """按用户与编号读取记忆行，跨用户访问返回 None。"""
-        row = session.get(MemoryItem, memory_id)
-        if row is None or str(row.user_id) != str(user_id):
-            return None
-        return row
+    # ---------- 用户画像（user_profiles 权威事实） ----------
+
+    def profile_get(self, user_id: str) -> dict[str, Any] | None:
+        """读取用户画像，无记录返回 None。"""
+        with Session(self.engine) as session:
+            row = session.scalar(
+                select(UserProfile).where(UserProfile.user_id == str(user_id))
+            )
+            if row is None:
+                return None
+            return {
+                "user_id": row.user_id,
+                "display_name": row.display_name,
+                "preferences": dict(row.preferences or {}),
+                "profile_version": int(row.profile_version or 1),
+                "updated_at": _iso(row.updated_at),
+            }
+
+    def profile_upsert(
+        self,
+        user_id: str,
+        *,
+        preferences: dict[str, Any] | None = None,
+        display_name: str | None = None,
+    ) -> dict[str, Any]:
+        """创建或更新用户画像，preferences 增量合并。"""
+        with Session(self.engine) as session:
+            row = session.scalar(
+                select(UserProfile).where(UserProfile.user_id == str(user_id))
+            )
+            now = utc_now()
+            if row is None:
+                row = UserProfile(
+                    user_id=str(user_id),
+                    display_name=str(display_name or ""),
+                    preferences=dict(preferences or {}),
+                    profile_version=1,
+                    created_at=now,
+                    updated_at=now,
+                )
+                session.add(row)
+            else:
+                merged = dict(row.preferences or {})
+                if preferences:
+                    merged.update({str(k): v for k, v in preferences.items()})
+                row.preferences = merged
+                if display_name is not None:
+                    row.display_name = str(display_name)
+                row.profile_version = int(row.profile_version or 1) + 1
+                row.updated_at = now
+            session.commit()
+            return self.profile_get(user_id) or {}
+
+    def _memory(
+        self,
+        session: Session,
+        user_id: str,
+        memory_id: str,
+    ) -> MemoryItem | None:
+        """读取归属于当前用户的记忆行，边界在 SQL 层生效。"""
+        return session.scalar(
+            select(MemoryItem).where(
+                MemoryItem.user_id == str(user_id),
+                MemoryItem.memory_id == str(memory_id),
+            )
+        )
 
     def _memory_dict(self, row: MemoryItem) -> dict[str, Any]:
-        """把 ORM 记忆转换为安全字段字典。"""
+        """把记忆行投影为不暴露内部实现的安全字典。"""
         return {
             "memory_id": row.memory_id,
             "user_id": row.user_id,
             "memory_type": row.memory_type,
             "content": row.content,
-            "confidence": row.confidence,
+            "confidence": float(row.confidence or 0.0),
             "sensitivity": row.sensitivity,
             "status": row.status,
             "source_session_id": row.source_session_id,
             "source_message_id": row.source_message_id,
-            "version": row.version,
+            "version": int(row.version or 1),
             "metadata": dict(row.memory_metadata or {}),
             "expires_at": _iso(row.expires_at),
+            "deleted_at": _iso(row.deleted_at),
             "created_at": _iso(row.created_at),
             "updated_at": _iso(row.updated_at),
         }

@@ -7,6 +7,7 @@
     </button>
     <template #dropdown>
       <el-dropdown-menu>
+        <el-dropdown-item command="memories" :icon="Memo">记忆管理</el-dropdown-item>
         <el-dropdown-item command="logout" :icon="SwitchButton">退出登录</el-dropdown-item>
       </el-dropdown-menu>
     </template>
@@ -15,7 +16,7 @@
 
 <script setup>
 import { computed } from "vue";
-import { ArrowDown, SwitchButton } from "@element-plus/icons-vue";
+import { ArrowDown, Memo, SwitchButton } from "@element-plus/icons-vue";
 
 const props = defineProps({
   user: {
@@ -29,6 +30,7 @@ const username = computed(() => String(props.user?.username || "当前用户"));
 const initial = computed(() => username.value.slice(0, 1).toUpperCase());
 
 const handleCommand = (command) => {
+  if (command === "memories") emit("memories");
   if (command === "logout") emit("logout");
 };
 </script>
