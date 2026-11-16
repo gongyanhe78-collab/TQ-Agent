@@ -48,7 +48,9 @@ x-backend-environment: &backend-environment
   LANGFUSE_HOST: http://langfuse-web:3000
   LANGFUSE_ENABLED: ${LANGFUSE_ENABLED:-true}
   AUTH_ENABLED: ${AUTH_ENABLED:-true}
-  AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-change-me-in-production}
+  # 兜底值必须与应用默认一致且 >=32 字符（见 backend/app/core/config.py），
+  # 否则容器启动时 AccessTokenService 校验长度失败；生产务必在 .env 覆盖。
+  AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-dev-only-secret-change-me-0123456789abcdef}
   AUTH_COOKIE_SECURE: "false"
   AUTH_COOKIE_SAMESITE: lax
   WEB_SEARCH_ENABLED: ${WEB_SEARCH_ENABLED:-false}
