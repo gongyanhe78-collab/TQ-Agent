@@ -10,6 +10,7 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import (
+    Boolean,
     DateTime,
     Float,
     ForeignKey,
@@ -203,3 +204,113 @@ class MemorySummary(Base):
     version: Mapped[int] = mapped_column(Integer, default=1)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class MessageFeedback(Base):
+    """客户端对单条助手消息的互斥反馈（点赞/需要改进），按客户端幂等保存。
+
+    参数说明：
+        session_id: 所属会话编号；删除会话时随会话级联删除。
+        message_id: 目标消息编号（不建外键，避免消息删除阻塞反馈清理）。
+        client_id: 浏览器端生成的稳定客户端编号，同一客户端对同一消息只保留一条反馈。
+        rating: love / needs_improvement / none 三态互斥。
+        reason: 需要改进时保存的原因说明（其余状态为空）。
+    """
+
+    __tablename__ = "message_feedback"
+    __table_args__ = (
+        UniqueConstraint(
+            "session_id", "message_id", "client_id",
+            name="uq_message_feedback_client",
+        ),
+    )
+
+    session_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("sessions.session_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    message_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    client_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    rating: Mapped[str] = mapped_column(String(24))
+    reason: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class SessionFeedbackGuidance(Base):
+    """会话级临时反馈要求：把用户反馈归一化为可注入后续回答的低权限上下文。
+
+    与长期记忆分离，不进入用户画像；会话内只保留最近若干条有效要求，
+    防止 Prompt 无限增长。source_message_id 定位触发反馈的助手消息。
+    """
+
+    __tablename__ = "session_feedback_guidance"
+    __table_args__ = (
+        UniqueConstraint(
+            "session_id", "source_message_id", "client_id",
+            name="uq_feedback_guidance_source",
+        ),
+        Index("idx_feedback_guidance_session", "session_id", "status", "updated_at"),
+    )
+
+    guidance_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    session_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("sessions.session_id", ondelete="CASCADE"),
+        index=True,
+    )
+    source_message_id: Mapped[int] = mapped_column(Integer)
+    client_id: Mapped[str] = mapped_column(String(64))
+    raw_feedback: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(24), default="pending")
+    guidance_prompt: Mapped[str] = mapped_column(Text, default="")
+    guidance_type: Mapped[list[Any]] = mapped_column(json_type(), default=list)
+    requested_dimensions: Mapped[list[Any]] = mapped_column(json_type(), default=list)
+    needs_same_scope_retrieval: Mapped[bool] = mapped_column(Boolean, default=False)
+    scope_change: Mapped[bool] = mapped_column(Boolean, default=False)
+    confidence: Mapped[float] = mapped_column(Float, default=0.0)
+    error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class MessageIssueReport(Base):
+    """问题上报留痕：记录用户对某条回答的问题分类与说明，不混入聊天上下文。"""
+
+    __tablename__ = "message_issue_reports"
+
+    report_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    session_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("sessions.session_id", ondelete="CASCADE"),
+        index=True,
+    )
+    message_id: Mapped[int] = mapped_column(Integer)
+    client_id: Mapped[str] = mapped_column(String(64))
+    category: Mapped[str] = mapped_column(String(32))
+    description: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class SharedMessageSnapshot(Base):
+    """公开共享快照：只保存可见问题与回答，不含证据、审计和本地路径。
+
+    token 即访问凭证；expires_at 为空表示永久有效，revoked_at 非空表示已撤销。
+    """
+
+    __tablename__ = "shared_message_snapshots"
+
+    token: Mapped[str] = mapped_column(String(64), primary_key=True)
+    session_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("sessions.session_id", ondelete="CASCADE"),
+        index=True,
+    )
+    message_id: Mapped[int] = mapped_column(Integer)
+    title: Mapped[str] = mapped_column(String(200), default="")
+    question: Mapped[str] = mapped_column(Text, default="")
+    answer: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

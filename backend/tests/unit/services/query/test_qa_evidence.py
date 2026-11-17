@@ -16,12 +16,33 @@ from app.services.query.models import (
     RetrievalResult,
 )
 from app.services.query.qa_evidence import (
+    MAX_CASES_IN_CONTEXT,
     build_citations,
     build_context_blocks,
     build_structured_facts,
     build_system_prompt,
     citations_supported,
 )
+
+
+def _result_with_many_cases(case_count: int) -> RetrievalResult:
+    """构造 N 个无日期候选个例（用于验证展示上限与截断提示）。"""
+    return RetrievalResult(
+        question="山西发生多少次灾害",
+        route="structured_cases",
+        filters={},
+        cases=[
+            CaseEvidence(
+                case_id=f"c-{index}",
+                case_code=f"2025-0{index % 10}-{index:02d}",
+                title=f"灾害过程{index}",
+                start_date=None,
+                end_date=None,
+                disasters=("暴雨",),
+            )
+            for index in range(1, case_count + 1)
+        ],
+    )
 
 
 def _result_with_images(case_count: int = 2, image_count: int = 1) -> RetrievalResult:
@@ -155,6 +176,56 @@ class TestQaEvidence(unittest.TestCase):
         """无候选个例时不注入数量事实。"""
         result = _result_with_images(case_count=0)
         self.assertEqual(build_structured_facts(result), "")
+
+    def test_context_blocks_include_all_cases_within_cap(self):
+        """命中数不超过上限时全部展示（13 个 -> 13 个 P 块，无截断提示）。"""
+        result = _result_with_many_cases(13)
+        blocks = build_context_blocks(result, max_context_chunks=6)
+        p_blocks = [block for block in blocks if block.startswith("【P")]
+        self.assertEqual(len(p_blocks), 13)
+        self.assertTrue(any(block.startswith("【P13】") for block in blocks))
+        self.assertFalse(any(block.startswith("【提示】") for block in blocks))
+
+    def test_context_blocks_truncate_above_cap_with_warning(self):
+        """命中数超过上限时展示前 N 个并追加截断提示（20 个 -> 15 个 + 提示）。"""
+        result = _result_with_many_cases(20)
+        blocks = build_context_blocks(result, max_context_chunks=6)
+        p_blocks = [block for block in blocks if block.startswith("【P")]
+        self.assertEqual(len(p_blocks), MAX_CASES_IN_CONTEXT)
+        hint = next(block for block in blocks if block.startswith("【提示】"))
+        self.assertIn("共命中 20 个候选个例", hint)
+        self.assertIn("另有 5 个未展示", hint)
+
+    def test_citations_cover_all_displayed_cases(self):
+        """引用编号必须与证据块展示数一致，避免 P 编号超出引用范围。"""
+        result = _result_with_many_cases(20)
+        citations = build_citations(result, max_context_chunks=6)
+        p_citations = [
+            item for item in citations if item["evidence_type"] == "structured_case"
+        ]
+        self.assertEqual(len(p_citations), MAX_CASES_IN_CONTEXT)
+        ids = {item["citation_id"] for item in p_citations}
+        self.assertEqual(ids, {f"P{i}" for i in range(1, MAX_CASES_IN_CONTEXT + 1)})
+
+    def test_structured_facts_aligned_with_displayed_count(self):
+        """被截断时结构化事实同时给出总数与展示数，不再与证据块矛盾。"""
+        result = _result_with_many_cases(20)
+        facts = build_structured_facts(result)
+        self.assertIn("本次命中 20 个候选个例", facts)
+        self.assertIn("证据块展示前 15 个", facts)
+        self.assertIn("另有 5 个未展示", facts)
+        self.assertIn("必须等于 20", facts)
+
+
+class TestSystemPromptForbidsReasoning(unittest.TestCase):
+    """系统提示词必须禁止把思考过程/自我修正写进回答。"""
+
+    def test_system_prompt_forbids_reasoning_process(self):
+        """SYSTEM_PROMPT 应包含“只输出结论正文/禁止思考过程”规则。"""
+        from app.services.query.qa_evidence import SYSTEM_PROMPT
+        self.assertIn("只输出结论正文", SYSTEM_PROMPT)
+        self.assertIn("禁止出现思考过程", SYSTEM_PROMPT)
+        self.assertIn("不要描述修正过程", SYSTEM_PROMPT)
 
 
 if __name__ == "__main__":

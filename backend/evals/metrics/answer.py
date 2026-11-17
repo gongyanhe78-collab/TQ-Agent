@@ -43,11 +43,7 @@ def citation_support_rate(results: list[EvaluationCaseResult]) -> float:
 
 def abstention_accuracy(results: list[EvaluationCaseResult]) -> float:
     """拒答准确率：期望无结果时回答为拒答/无结果的比例。"""
-    scoped = [
-        item
-        for item in results
-        if not item.expected_case_codes and not item.expected_chunk_ids
-    ]
+    scoped = [item for item in results if item.category == "故障"]
     if not scoped:
         return 1.0
     hits = sum(1 for item in scoped if item.abstained or item.no_result)

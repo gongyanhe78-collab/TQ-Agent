@@ -14,7 +14,12 @@ from app.services.query.models import (
     CountGroup,
     RetrievalResult,
 )
-from app.services.query.qa import QuestionAnswerAgent, verify_answer_against_evidence
+from app.services.query.qa import (
+    QuestionAnswerAgent,
+    _contains_reasoning_artifact,
+    _extract_final_conclusion,
+    verify_answer_against_evidence,
+)
 
 
 class _UnavailableChat:
@@ -471,6 +476,24 @@ class TestSynthesizeVerificationGate(unittest.TestCase):
         self.assertIn("共发生 6 次灾害", response["answer"])
         self.assertIn("分组统计：7月 6次", response["answer"])
 
+    def test_count_fallback_lists_all_cases_within_cap(self):
+        """命中数不超过展示上限时，兜底清单应列出全部个例（13 个全列）。"""
+        agent = QuestionAnswerAgent(_FakeRetrieval(), _UnavailableChat())
+        response = agent.synthesize(_count_result(13))
+        self.assertIn("共发生 13 次灾害", response["answer"])
+        self.assertIn("13. 7月灾害过程13", response["answer"])
+        # 未超上限：不应出现“另有 N 个未列出”的截断提示。
+        self.assertNotIn("未列出", response["answer"])
+
+    def test_count_fallback_truncates_with_note(self):
+        """命中数超过展示上限时，兜底清单截断并提示未列出数量。"""
+        from app.services.query.qa_evidence import MAX_CASES_IN_CONTEXT
+        agent = QuestionAnswerAgent(_FakeRetrieval(), _UnavailableChat())
+        response = agent.synthesize(_count_result(20))
+        self.assertIn("共发生 20 次灾害", response["answer"])
+        hidden = 20 - MAX_CASES_IN_CONTEXT
+        self.assertIn(f"另有 {hidden} 个未列出（共 20 个）", response["answer"])
+
 
 def _metric_result(value: float) -> RetrievalResult:
     """构造带指标值的检索结果。"""
@@ -588,3 +611,150 @@ class TestSynthesizeStream(unittest.TestCase):
         self.assertIn(
             "与检索证据不一致", "".join(response["warnings"])
         )
+
+class TestReasoningArtifactDetection(unittest.TestCase):
+    """思考痕迹检测与最终结论提取（治本 B 层基础能力）。"""
+
+    def test_contradictory_totals_detected(self):
+        """同一回答出现两个不同总量（先 6 次又改口 11 次）视为矛盾痕迹。"""
+        self.assertTrue(
+            _contains_reasoning_artifact("共发生 6 次灾害，重新统计后共发生 11 次灾害。")
+        )
+
+    def test_reasoning_markers_detected(self):
+        """命中“重新审视/最终结论/让我”等思考标记视为痕迹。"""
+        self.assertTrue(
+            _contains_reasoning_artifact("等等，让我重新审视。最终结论：共 6 次灾害。")
+        )
+
+    def test_clean_answer_not_detected(self):
+        """正常结论正文不触发润色。"""
+        self.assertFalse(
+            _contains_reasoning_artifact("2025年7月共发生 6 次灾害 [P1] [P6]。")
+        )
+
+    def test_empty_answer_not_detected(self):
+        """空文本不触发润色。"""
+        self.assertFalse(_contains_reasoning_artifact(""))
+
+    def test_extract_final_conclusion_from_last_marker(self):
+        """从最后一个“最终结论”标记截取结论段。"""
+        text = "先写 6 次。重新审视后修正为 11 次。最终结论：共 11 次灾害。"
+        self.assertEqual(_extract_final_conclusion(text), "最终结论：共 11 次灾害。")
+
+    def test_extract_falls_back_to_zongshang(self):
+        """无“最终结论”时取“综上”段。"""
+        text = "先写 6 次。综上，2025年7月共发生 6 次灾害。"
+        self.assertEqual(_extract_final_conclusion(text), "综上，2025年7月共发生 6 次灾害。")
+
+    def test_extract_returns_empty_without_marker(self):
+        """无任何结论标记时返回空串。"""
+        self.assertEqual(_extract_final_conclusion("2025年7月共发生 6 次灾害。"), "")
+
+    def test_gongfasheng_le_count_matches(self):
+        """“共发生了 N 次”表述应参与数量断言（修复‘了’字漏匹配）。"""
+        result = _count_result(6)
+        self.assertTrue(
+            verify_answer_against_evidence("2025年7月共发生了 6 次灾害", result)
+        )
+        self.assertFalse(
+            verify_answer_against_evidence("2025年7月共发生了 4 次灾害", result)
+        )
+
+
+class _ReasoningPolishChat:
+    """首次回答混入思考痕迹（最终结论正确），润色调用返回干净正文。"""
+
+    def __init__(self):
+        self.calls = 0
+        self.system_prompts = []
+
+    def is_available(self):
+        return True
+
+    def answer(self, **kwargs):
+        self.calls += 1
+        self.system_prompts.append(str(kwargs["system_prompt"]))
+        if self.calls == 1:
+            return ("先写 6 次？等等，让我重新审视。再次检查后确认："
+                    "最终结论：2025年7月共发生 6 次灾害 [P1]。")
+        return "2025年7月共发生 6 次灾害 [P1]。"
+
+
+class _ReasoningStubbornChat:
+    """首次与润色调用都混入思考痕迹 → 触发确定性提取最终结论。"""
+
+    def __init__(self):
+        self.calls = 0
+
+    def is_available(self):
+        return True
+
+    def answer(self, **kwargs):
+        self.calls += 1
+        return ("共发生 6 次灾害？等等，让我重新审视。修正统计后仍为 6 次。"
+                "最终结论：共 6 次灾害 [P1]。")
+
+
+class TestSynthesizeReasoningPolish(unittest.TestCase):
+    """synthesize：回答混入思考痕迹时润色净化或确定性提取。"""
+
+    def test_polishes_reasoning_artifacts_with_second_call(self):
+        """二次调用模型润色，输出只含结论正文。"""
+        chat = _ReasoningPolishChat()
+        agent = QuestionAnswerAgent(_FakeRetrieval(), chat)
+        result = _count_result(6)
+
+        response = agent.synthesize(result)
+
+        self.assertEqual(chat.calls, 2)
+        self.assertEqual(response["answer"], "2025年7月共发生 6 次灾害 [P1]。")
+        self.assertEqual(response["llm_status"], "ok")
+        # 润色提示已追加“混入了思考过程”指令。
+        self.assertIn("混入了思考过程", chat.system_prompts[1])
+
+    def test_extracts_final_conclusion_when_polish_still_has_artifacts(self):
+        """润色仍混入思考痕迹时，确定性提取最终结论并追加 warning。"""
+        chat = _ReasoningStubbornChat()
+        agent = QuestionAnswerAgent(_FakeRetrieval(), chat)
+        result = _count_result(6)
+
+        response = agent.synthesize(result)
+
+        self.assertEqual(chat.calls, 2)
+        self.assertEqual(response["answer"], "最终结论：共 6 次灾害 [P1]。")
+        self.assertTrue(any("已提取最终结论" in w for w in response["warnings"]))
+        self.assertEqual(response["llm_status"], "ok")
+
+    def test_clean_answer_not_touched(self):
+        """无思考痕迹的回答不触发二次调用。"""
+        chat = _CorrectCountChat()
+        agent = QuestionAnswerAgent(_FakeRetrieval(), chat)
+        result = _count_result(6)
+
+        response = agent.synthesize(result)
+
+        self.assertEqual(chat.calls, 1)
+        self.assertIn("共发生 6 次灾害", response["answer"])
+
+
+class TestSynthesizeStreamReasoningPolish(unittest.TestCase):
+    """synthesize_stream：流式草稿混入思考痕迹时，最终 answer 被净化。"""
+
+    def test_stream_polish_extracts_final_conclusion(self):
+        """流式完成后确定性提取最终结论，只替换 response.answer。"""
+        chat = _StreamChat(
+            ["共发生 6 次灾害？等等，让我重新审视。最终结论：共 6 次灾害 [P1]。"]
+        )
+        agent = QuestionAnswerAgent(_FakeRetrieval(), chat, max_context_chunks=3)
+        result = _count_result(6)
+
+        items = list(agent.synthesize_stream(result))
+        deltas = [item["delta"] for item in items if "delta" in item]
+        response = items[-1]["response"]
+
+        # 流式增量保持原文（思考痕迹仍会被 supervisor 对账重放覆盖），
+        # 但最终 response.answer 必须是净化后的结论正文。
+        self.assertIn("等等", deltas[0])
+        self.assertEqual(response["answer"], "最终结论：共 6 次灾害 [P1]。")
+        self.assertTrue(any("已提取最终结论" in w for w in response["warnings"]))

@@ -14,6 +14,7 @@ from app.services.query.intent import is_count_question
 
 from .models import RetrievalResult
 from .qa_evidence import (
+    MAX_CASES_IN_CONTEXT,
     build_citations,
     build_context_blocks,
     build_system_prompt,
@@ -28,9 +29,9 @@ _NUMBER_WITH_UNIT = re.compile(
     r"(℃|°C|摄氏度|mm|毫米|m/s|米/秒|级|站|hPa|百帕|%|cm|厘米|km)"
 )
 # 只匹配“共 N 次/起/场/个灾害/个过程”这类明确总量表述，避免“共 2 个市”误伤；
-# 容忍 Markdown 加粗（如“共发生 **6** 次灾害”）。
+# 容忍 Markdown 加粗与“了”字（如“共发生 **6** 次灾害 / 共发生了 6 次灾害”）。
 _TOTAL_COUNT_PATTERN = re.compile(
-    r"共\s*(?:发生|有)?\s*\*{0,2}\s*(\d+)\s*\*{0,2}\s*(?:次|起|场|个灾害|个过程)"
+    r"共\s*(?:发生|有)?\s*了?\s*\*{0,2}\s*(\d+)\s*\*{0,2}\s*(?:次|起|场|个灾害|个过程)"
 )
 
 
@@ -150,6 +151,72 @@ def _scale_numbers(scale: str) -> list[float]:
     ]
 
 
+# 思考过程/自我修正痕迹标记：回答混入这些内容时触发润色净化，
+# 避免模型把“重新审视/修正统计/最终结论”等推理叙述直接写进 content。
+_REASONING_MARKERS = (
+    "重新审视", "再次检查", "再核对", "修正统计",
+    "排除的个例", "排除说明", "等等，", "让我重新",
+    "自我修正", "又改口",
+)
+
+
+def _contains_reasoning_artifact(answer: str) -> bool:
+    """判断回答是否混入思考过程/自我修正痕迹。
+
+    说明：
+        - 同一回答出现两个不同总量（如先写 6 次又改口 11 次）视为矛盾痕迹；
+        - 命中思考类标记（重新审视/再次检查/修正后/最终结论等）也视为痕迹。
+    参数说明：
+        answer: 模型生成的回答文本。
+    返回：
+        True 表示混入思考痕迹，需要润色净化。
+    """
+    if not answer:
+        return False
+    counts = [
+        int(match.group(1)) for match in _TOTAL_COUNT_PATTERN.finditer(answer)
+    ]
+    if len({value for value in counts if value > 0}) >= 2:
+        return True
+    return any(marker in answer for marker in _REASONING_MARKERS)
+
+
+def _extract_final_conclusion(answer: str) -> str:
+    """从回答末尾提取最终结论段，丢弃前置的思考/自我修正叙述。
+
+    说明：
+        依次取“最终结论 / 因此，总计 / 综上”最后一次出现的位置，
+        从该位置截取到末尾；找不到任何标记时返回空串。
+    参数说明：
+        answer: 模型原始回答。
+    返回：
+        最终结论段文本；无标记时为空串。
+    """
+    last = -1
+    for marker in ("最终结论", "因此，总计", "综上"):
+        index = answer.rfind(marker)
+        if index > last:
+            last = index
+    if last >= 0:
+        return answer[last:].strip()
+    return ""
+
+
+def _polish_prompt(system_prompt: str) -> str:
+    """构造润色提示：要求只输出最终结论正文，删除思考/修正叙述。
+
+    参数说明：
+        system_prompt: 原始系统提示词。
+    返回：
+        追加润色指令后的系统提示词。
+    """
+    return system_prompt + (
+        "\n上一条回答混入了思考过程或自我修正叙述。请重新输出最终结论正文："
+        "只保留结论、依据与证据引用，删除所有排除说明、重新审视、修正统计、"
+        "再次检查等思考过程；数字只保留最终正确的数值，不要描述修正过程。"
+    )
+
+
 class QuestionAnswerAgent:
     """执行检索增强问答，并在模型不可用时返回可追溯证据。
 
@@ -224,6 +291,9 @@ class QuestionAnswerAgent:
                     elif not verify_answer_against_evidence(answer, result):
                         result.warnings.append("模型回答内容与证据不一致，已使用本地证据兜底")
                         answer = ""
+                # 润色净化：回答混入思考过程/自我修正时二次生成或确定性提取，
+                # 保证最终输出只含结论正文（配合提示词补强，治本 B 层）。
+                answer = self._clean_reasoning_artifacts(result, context, answer)
                 llm_used = bool(answer)
                 llm_status = "ok" if answer else llm_status
                 if not answer and llm_status in ("invalid_citations", "invalid_content"):
@@ -280,6 +350,9 @@ class QuestionAnswerAgent:
                 result.warnings.append("模型回答引用校验未通过，引用数据请以证据为准。")
             elif not verify_answer_against_evidence(answer, result):
                 result.warnings.append("模型回答与检索证据不一致，引用数据请以证据为准。")
+            # 润色净化：流式草稿可能混入思考过程，只替换最终 answer；
+            # supervisor 流式对账会以 answer_reset + 重放覆盖页面草稿。
+            answer = self._clean_reasoning_artifacts(result, context, answer)
         if not answer:
             answer = self.fallback_answer(result)
             yield {"delta": answer}
@@ -349,7 +422,7 @@ class QuestionAnswerAgent:
                     f"{item.key} {item.count}次" for item in result.counts.groups[:10]
                 )
                 lines.append(f"分组统计：{group_text}")
-            for index, case in enumerate(result.cases[:8], start=1):
+            for index, case in enumerate(result.cases[:MAX_CASES_IN_CONTEXT], start=1):
                 date_range = ""
                 if case.start_date:
                     date_range = (
@@ -359,6 +432,10 @@ class QuestionAnswerAgent:
                 # 1a 修复：兜底清单不再用 [P1]~[Pn] 做列表标记（用户页面仍回显 P 编号），
                 # 改为纯序号 + 个例名称/日期，引用编号只跟在具体事实后。
                 lines.append(f"{index}. {case.title}{date_range}")
+            # 截断提示：命中数超过展示上限时告知用户还有未列出的个例。
+            hidden = len(result.cases) - min(len(result.cases), MAX_CASES_IN_CONTEXT)
+            if hidden > 0:
+                lines.append(f"另有 {hidden} 个未列出（共 {len(result.cases)} 个）。")
             lines.append("以上为 PostgreSQL 结构化个例统计，未使用模型扩写。")
             return "\n".join(lines)
         if not result.chunks:
@@ -449,6 +526,49 @@ class QuestionAnswerAgent:
             return bool(self.chat and self.chat.is_available())
         except Exception:
             return False
+
+    def _clean_reasoning_artifacts(
+        self,
+        result: RetrievalResult,
+        context: list[str],
+        answer: str,
+    ) -> str:
+        """把混入思考/自我修正痕迹的回答净化为只含最终结论正文。
+
+        策略：
+            1) 未检测到思考痕迹时原样返回；
+            2) 检测到痕迹时先尝试模型润色（追加润色提示二次生成）；
+            3) 润色结果仍含痕迹或调用失败时，确定性提取“最终结论/综上”段；
+            4) 均失败则保留原文，并追加 warning 说明。
+        参数说明：
+            result: 检索证据（warning 追加到 result.warnings）。
+            context: 证据上下文块。
+            answer: 模型原始回答。
+        返回：
+            净化后的回答；无法净化时保留原文。
+        """
+        if not answer or not _contains_reasoning_artifact(answer):
+            return answer
+        polished = ""
+        if self._chat_available():
+            try:
+                polished = self.chat.answer(
+                    question=result.question,
+                    system_prompt=_polish_prompt(
+                        build_system_prompt(result, self.max_context_chunks)
+                    ),
+                    context_blocks=context,
+                ).strip()
+            except Exception:
+                polished = ""
+        if polished and not _contains_reasoning_artifact(polished):
+            return polished
+        extracted = _extract_final_conclusion(answer)
+        if extracted:
+            result.warnings.append("模型回答混入思考过程，已提取最终结论")
+            return extracted
+        result.warnings.append("模型回答混入思考过程，且无法自动净化，已保留原文")
+        return answer
 
     @staticmethod
     def _stream_done_payload(response: dict[str, Any]) -> dict[str, Any]:

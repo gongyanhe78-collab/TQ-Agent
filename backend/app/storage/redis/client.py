@@ -96,6 +96,30 @@ class RedisClient:
             self._degrade("set_json", exc)
             return False
 
+    def set_json_if_absent(
+        self,
+        key: str,
+        value: Any,
+        ttl_seconds: int,
+    ) -> bool | None:
+        """原子写入 JSON 键；已存在返回 False，Redis 不可用返回 None。"""
+        client = self._get_client()
+        if client is None:
+            return None
+        try:
+            payload = json.dumps(value, ensure_ascii=False)
+            return bool(
+                client.set(
+                    key,
+                    payload,
+                    nx=True,
+                    ex=max(1, int(ttl_seconds)),
+                )
+            )
+        except Exception as exc:
+            self._degrade("set_json_if_absent", exc)
+            return None
+
     def rpush_json(self, key: str, value: Any) -> bool:
         """把 JSON 记录追加到 Redis 列表尾部（写缓冲）。"""
         client = self._get_client()

@@ -8,15 +8,20 @@
       placeholder="输入问题"
       @keydown.ctrl.enter.prevent="submit"
     />
-    <el-button type="primary" native-type="submit" :icon="Promotion" :loading="loading"
-      >发送</el-button
+    <el-button
+      type="primary"
+      native-type="submit"
+      :icon="loading ? VideoPause : Promotion"
+      :class="{ 'stop-btn': loading }"
     >
+      {{ loading ? "停止" : "发送" }}
+    </el-button>
   </form>
 </template>
 
 <script setup>
 import { ref } from "vue";
-import { Promotion } from "@element-plus/icons-vue";
+import { Promotion, VideoPause } from "@element-plus/icons-vue";
 
 const props = defineProps({
   loading: {
@@ -25,13 +30,18 @@ const props = defineProps({
   },
 });
 
-const emit = defineEmits(["submit"]);
+const emit = defineEmits(["submit", "stop"]);
 const question = ref("");
 
 // 输入框只负责提交自然语言，具体使用哪条检索链路由后端决定。
+// 发送期间按钮切换为"停止"：点击后通知上层中断当前 SSE 流，而不是提交新问题。
 const submit = () => {
+  if (props.loading) {
+    emit("stop");
+    return;
+  }
   const text = question.value.trim();
-  if (!text || props.loading) return;
+  if (!text) return;
   emit("submit", text);
   question.value = "";
 };
@@ -86,6 +96,16 @@ defineExpose({ setQuestion });
 .composer :deep(.el-button--primary:hover) {
   background: #454542;
   border-color: #454542;
+}
+
+.composer :deep(.el-button--primary.stop-btn) {
+  background: #c0392b;
+  border-color: #c0392b;
+}
+
+.composer :deep(.el-button--primary.stop-btn:hover) {
+  background: #d45547;
+  border-color: #d45547;
 }
 
 @media (max-width: 760px) {

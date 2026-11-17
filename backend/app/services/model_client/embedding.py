@@ -7,6 +7,7 @@ from typing import Any
 import requests
 
 from app.core.config import Settings
+from app.observability.metrics import record_model_call
 
 
 class DashScopeEmbeddingClient:
@@ -79,6 +80,7 @@ class DashScopeEmbeddingClient:
                     f"{response.text[:200]}"
                 )
             vectors.extend(_parse_embedding_response(response.json(), len(batch)))
+            record_model_call("embedding")
 
         expected_dim = self.expected_dimension()
         for vector in vectors:

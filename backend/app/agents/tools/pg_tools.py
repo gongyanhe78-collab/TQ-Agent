@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
 from app.core.config import Settings
@@ -21,6 +22,8 @@ def pg_find_cases(settings: Settings, params: PgSearchParams) -> dict[str, Any]:
         params: 已通过契约校验的检索参数。
     返回：
         {"cases": [CaseEvidence.to_dict()...]}；未命中时 cases 为空列表。
+        白名单模式下若传入非法 case_id（非 UUID），全部非法时抛 ValueError
+        明确报错，部分非法时返回 warnings，避免"静默空结果→模型同参重试"。
     """
     filters = QueryFilters(
         disasters=tuple(params.disasters),
@@ -35,9 +38,25 @@ def pg_find_cases(settings: Settings, params: PgSearchParams) -> dict[str, Any]:
     # 跨轮指代场景：传入 case_ids 白名单时忽略其他过滤条件，只按白名单返回，
     # 避免模型按日期窗/灾种全库检索把白名单外个例（如 2.19）带回来。
     if params.case_ids:
-        rows = load_cases_by_ids(settings, params.case_ids)
+        valid_ids, invalid_ids = _split_case_ids(params.case_ids)
+        if invalid_ids and not valid_ids:
+            raise ValueError(
+                "case_id 格式非法（应为 UUID），请从任务文本【强制白名单】"
+                "逐字符原样复制，禁止手写/缩写/改写。非法 case_id："
+                + ",".join(invalid_ids)
+            )
+        rows = load_cases_by_ids(settings, valid_ids)
         cases = to_case_evidence(rows, {})
-        return {"cases": [case.to_dict() for case in cases], "mode": "whitelist"}
+        result: dict[str, Any] = {
+            "cases": [case.to_dict() for case in cases],
+            "mode": "whitelist",
+        }
+        if invalid_ids:
+            result["warnings"] = [
+                "以下 case_id 非法已忽略（请从白名单逐字符原样复制，禁止手写）："
+                + ",".join(invalid_ids)
+            ]
+        return result
     rows = find_cases(settings, filters, limit=params.limit)
     cases = to_case_evidence(rows, {})
     return {"cases": [case.to_dict() for case in cases]}
@@ -85,3 +104,27 @@ def pg_load_cases_by_ids(settings: Settings, case_ids: list[str]) -> dict[str, A
     rows = load_cases_by_ids(settings, case_ids)
     cases = to_case_evidence(rows, {})
     return {"cases": [case.to_dict() for case in cases]}
+
+
+def _split_case_ids(case_ids: list[str]) -> tuple[list[str], list[str]]:
+    """把 case_ids 拆分为合法 UUID 与非法值（非法值多来自模型转录错误）。
+
+    参数说明：
+        case_ids: 工具调用传入的白名单 case_id 列表。
+    返回：
+        (合法 UUID 列表（规范化为小写标准格式）, 非法值列表)。
+    """
+    valid: list[str] = []
+    invalid: list[str] = []
+    for item in case_ids:
+        raw = str(item).strip()
+        if not raw:
+            invalid.append(raw)
+            continue
+        try:
+            parsed = uuid.UUID(raw)
+        except ValueError:
+            invalid.append(raw)
+        else:
+            valid.append(str(parsed))
+    return valid, invalid

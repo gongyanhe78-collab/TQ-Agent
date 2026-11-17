@@ -77,13 +77,13 @@ const refreshAccessToken = async () => {
 const authHeaders = () => (accessToken ? { Authorization: `Bearer ${accessToken}` } : {});
 
 // 统一的 JSON 请求封装：带 Cookie 与 Bearer 头，401 时刷新重试一次。
-const authFetch = async (path, { method = "GET", body = null, headers = {} } = {}) => {
+const authFetch = async (path, { method = "GET", body = null, headers = {}, blob = false } = {}) => {
   const request = async () => {
     const response = await fetch(`${API_BASE_URL}${path}`, {
       method,
       credentials: "include",
       headers: {
-        Accept: "application/json",
+        Accept: blob ? "*/*" : "application/json",
         ...(body ? { "Content-Type": "application/json" } : {}),
         ...authHeaders(),
         ...headers,
@@ -107,6 +107,7 @@ const authFetch = async (path, { method = "GET", body = null, headers = {} } = {
   if (!response.ok) {
     throw await createResponseError(response);
   }
+  if (blob) return await response.blob();
   const payload = await response.json();
   return payload;
 };
@@ -166,11 +167,81 @@ export const updateMemory = async (memoryId, payload) =>
 export const deleteMemory = async (memoryId) =>
   authFetch(`/memories/${memoryId}`, { method: "DELETE" });
 
-export const fetchSessionMessages = async (sessionId) =>
-  authFetch(`/sessions/${sessionId}/messages`);
+// 列表消息时带浏览器客户端编号，后端据此回填该客户端的反馈状态（刷新后恢复选中态）。
+export const fetchSessionMessages = async (sessionId) => {
+  const clientId = getFeedbackClientId();
+  return authFetch(`/sessions/${sessionId}/messages?client_id=${encodeURIComponent(clientId)}`);
+};
 
 export const fetchSessionAgentRuns = async (sessionId) =>
   authFetch(`/sessions/${sessionId}/agent-runs`);
+
+// ---------- 消息级操作（反馈 / 问题上报 / 共享 / 导出 PDF） ----------
+
+// 浏览器端稳定客户端编号：反馈幂等与刷新恢复选中态使用。
+export const getFeedbackClientId = () => {
+  const key = "risk-feedback-client-id";
+  let value = window.localStorage.getItem(key);
+  if (!value) {
+    value = `web-${crypto.randomUUID?.() || `${Date.now()}-${Math.random()}`}`;
+    window.localStorage.setItem(key, value);
+  }
+  return value;
+};
+
+export const saveMessageFeedback = async (sessionId, messageId, payload) =>
+  authFetch(`/sessions/${sessionId}/messages/${messageId}/feedback`, {
+    method: "POST",
+    body: payload,
+  });
+
+export const reportMessageIssue = async (sessionId, messageId, payload) =>
+  authFetch(`/sessions/${sessionId}/messages/${messageId}/report`, {
+    method: "POST",
+    body: payload,
+  });
+
+export const shareMessage = async (sessionId, messageId) => {
+  const data = await authFetch(`/sessions/${sessionId}/messages/${messageId}/share`, {
+    method: "POST",
+  });
+  // 后端返回相对 /share/{token}，前端拼成完整 URL 供复制分享。
+  const url = String(data?.share_url || "");
+  if (url && !/^https?:\/\//i.test(url) && typeof window !== "undefined") {
+    data.share_url = new URL(url, window.location.origin).toString();
+  }
+  return data;
+};
+
+export const revokeMessageShare = async (sessionId, messageId) =>
+  authFetch(`/sessions/${sessionId}/messages/${messageId}/share`, { method: "DELETE" });
+
+export const exportMessagePdf = async (sessionId, messageId) =>
+  authFetch(`/sessions/${sessionId}/messages/${messageId}/export-pdf`, { method: "POST" });
+
+// 资源地址可能来自持久化元数据，统一转换为认证客户端可复用的相对路径。
+const toApiRequestPath = (value) => {
+  const url = String(value || "").trim();
+  if (/^https?:\/\//i.test(url)) return url;
+  if (url.startsWith("/api/")) return url.slice(4);
+  return url.startsWith("/") ? url : `/${url}`;
+};
+
+export const fetchAuthenticatedBlob = async (url) =>
+  authFetch(toApiRequestPath(url), { blob: true });
+
+// 使用浏览器原生下载能力，文件内容与缩略预览保持一致。
+export const downloadAuthenticatedFile = async (url, filename) => {
+  const blob = await fetchAuthenticatedBlob(url);
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = objectUrl;
+  link.download = filename || "download";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(objectUrl);
+};
 
 // 统一把后端错误转为可展示文案，避免各页面自行猜测 401、403 和 404 的语义。
 export const getApiErrorMessage = (error, fallback = "请求失败，请稍后重试") => {

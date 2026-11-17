@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import unittest
+import threading
 
 from app.agents.supervisor.agent import _split_answer_sentences
 from app.agents.supervisor.agent import SupervisorAgent
@@ -64,6 +65,48 @@ class DeltaSupervisor(SupervisorAgent):
             "slots": {},
             "agent_runs": [],
             "termination_reason": "completed",
+            "budget": {"steps": 0, "model_calls": 0, "tool_calls": 0},
+        }
+
+
+class CancelledSupervisor(SupervisorAgent):
+    """模拟取消后返回 partial 状态。"""
+
+    def __init__(self):
+        """跳过真实依赖初始化，仅测试事件流协议。"""
+        self.cancelled = False
+
+    def answer(
+        self,
+        question,
+        filters=None,
+        top_k=10,
+        request_id="",
+        on_event=None,
+        on_delta=None,
+        session_id=None,
+        user_id="anonymous",
+        cancel_event=None,
+    ):
+        """取消事件已设置时返回 cancelled 响应。"""
+        self.cancelled = bool(cancel_event and cancel_event.is_set())
+        return {
+            "question": question,
+            "answer": "部分回答",
+            "route": "cancelled",
+            "llm_used": True,
+            "llm_status": "cancelled_by_client",
+            "filters": {},
+            "reference_cases": [],
+            "cases": [],
+            "chunks": [],
+            "images": [],
+            "citations": [],
+            "warnings": ["客户端已断开"],
+            "slots": {"route": "cancelled"},
+            "agent_runs": [],
+            "termination_reason": "cancelled_by_client",
+            "partial": True,
             "budget": {"steps": 0, "model_calls": 0, "tool_calls": 0},
         }
 
@@ -152,6 +195,23 @@ class StreamAnswerTest(unittest.TestCase):
             if event["type"] == "delta"
         ]
         self.assertEqual("".join(replayed), "最终权威回答。")
+
+    def test_cancel_event_returns_cancelled_done(self):
+        """客户端断开后 SSE done 必须标记 cancelled_by_client。"""
+        cancel_event = threading.Event()
+        cancel_event.set()
+        fake = CancelledSupervisor()
+
+        events = list(fake.stream_answer(
+            "测试问题",
+            cancel_event=cancel_event,
+            top_k=5,
+        ))
+
+        done = events[-1]
+        self.assertEqual(done["type"], "done")
+        self.assertEqual(done["termination_reason"], "cancelled_by_client")
+        self.assertTrue(done["partial"])
 
 
 class SplitSentencesTest(unittest.TestCase):

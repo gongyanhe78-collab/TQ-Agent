@@ -15,6 +15,7 @@ from langchain.agents.middleware import AgentMiddleware, TodoListMiddleware
 from langchain_core.tools import tool
 
 from app.agents.harness.dashscope_chat_model import DashScopeChatModel
+from app.agents.harness.cancellation import CancellationMiddleware
 from app.agents.harness.stream_model_middleware import StreamModelMiddleware
 from app.services.web.search import DashScopeSearchProvider, SearchProvider
 
@@ -161,6 +162,7 @@ def build_general_web_agent(
                 system_prompt=_GENERAL_TODO_PROMPT,
                 tool_description=_GENERAL_TODO_DESCRIPTION,
             ),
+            CancellationMiddleware(),
             StreamModelMiddleware(),
         ],
         system_prompt=_GENERAL_SYSTEM_PROMPT,

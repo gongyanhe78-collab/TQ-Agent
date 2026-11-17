@@ -1,0 +1,1 @@
+"""报告导出服务：标题提取与 Markdown 回答转 PDF（纯 Python，不依赖多维检索 Agent）。"""

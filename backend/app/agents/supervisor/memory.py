@@ -70,6 +70,28 @@ class ConversationMemoryManager:
         """build_context 的别名：读路径统一走 Redis 优先、PG 回源。"""
         return self.build_context(session_id)
 
+    def context_before_message(self, session_id: str, message_id: int) -> dict[str, Any]:
+        """读取指定消息之前的会话记忆（重新生成时排除旧回答及其后内容）。
+
+        参数说明：
+            session_id: 会话编号。
+            message_id: 目标助手消息编号；只保留严格早于该消息的轮次。
+        返回：
+            与 build_context 同结构的记忆注入包；不写回状态（只读视图）。
+        """
+        if not session_id:
+            return self._empty_packet("")
+        state = dict(self._get_state(session_id) or {})
+        state["recent_turns"] = [
+            turn
+            for turn in (state.get("recent_turns") or [])
+            if isinstance(turn, dict)
+            and int(turn.get("assistant_message_id") or 0) > 0
+            and int(turn.get("assistant_message_id") or 0) < int(message_id)
+        ]
+        self._validate_state_case_refs(state, self._catalog()[0])
+        return self._packet(session_id, state)
+
     def refresh(self, session_id: str, turn: dict[str, Any]) -> dict[str, Any]:
         """把一轮已完成的问答写入记忆并压缩（按 run_id 幂等，可重复调用）。
 

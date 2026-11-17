@@ -8,6 +8,7 @@ from typing import Any
 import requests
 
 from app.core.config import Settings
+from app.observability.metrics import record_model_call
 from app.services.query.models import ChunkEvidence
 
 
@@ -61,7 +62,9 @@ class DashScopeRerankClient:
             timeout=self._timeout(),
         )
         self._raise_for_status(response)
-        return self._parse_response(response.json(), hits, top_n)
+        ranked = self._parse_response(response.json(), hits, top_n)
+        record_model_call("rerank")
+        return ranked
 
     @staticmethod
     def _document(hit: ChunkEvidence) -> str:

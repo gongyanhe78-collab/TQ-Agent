@@ -95,6 +95,9 @@ class ResultMessage:
             elapsed_ms: 子 Agent 执行耗时（毫秒）。
         """
         return {
+            # type=agent：子 Agent 级审计记录，前端 AgentFlowPanel 据此渲染
+            # “已完成子Agent”执行流行（此前缺 type 被前端过滤导致执行流显示 0）。
+            "type": "agent",
             "run_id": run_id,
             "agent_id": self.agent_id,
             "status": str(self.status),

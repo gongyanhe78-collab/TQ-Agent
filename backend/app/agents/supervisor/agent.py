@@ -20,7 +20,12 @@ from zoneinfo import ZoneInfo
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
-from app.agents.supervisor.budget import AgentBudget, BudgetTermination, BudgetTracker
+from app.agents.supervisor.budget import (
+    AgentBudget,
+    BudgetTermination,
+    BudgetTracker,
+    TerminationReason,
+)
 from app.agents.supervisor.converters import elapsed_ms, merge_cases, merge_chunks, merge_images
 from app.agents.supervisor.dispatch import (
     dispatch_milvus,
@@ -31,6 +36,7 @@ from app.agents.supervisor.dispatch import (
 from app.agents.supervisor.evidence import judge_evidence_sufficient
 from app.agents.supervisor.state import AgentState
 from app.agents.harness.stream_model_middleware import stream_emit
+from app.agents.harness.cancellation import CancelledByClientError, cancellation_scope
 from app.core.langfuse import (
     a_route_scope,
     build_langchain_callback,
@@ -42,6 +48,12 @@ from app.core.langfuse import (
     set_trace_tags,
     update_observation,
 )
+from app.observability.metrics import (
+    record_budget_termination,
+    record_fallback,
+    record_route,
+)
+from app.services.feedback.guidance import render_session_guidance
 from app.services.query.intent import (
     has_explicit_similar_semantics,
     has_implicit_similar_signal,
@@ -50,6 +62,7 @@ from app.services.query.intent import (
 from app.services.query.relevance import classify_kb_relevance
 from app.services.query.models import CountEvidence, CountGroup, RetrievalResult
 from app.services.query.qa import QuestionAnswerAgent, verify_answer_against_evidence
+from app.services.query.qa_evidence import MAX_CASES_IN_CONTEXT
 from app.services.query.retrieval import QueryRetrievalService
 
 LOGGER = logging.getLogger("uvicorn.error")
@@ -174,6 +187,35 @@ def _callback_agent_label(lc_agent_name: str) -> str:
     return name
 
 
+def _emit_llm_event(
+    on_event: Any | None,
+    event_id: str,
+    status: str,
+    agent: str = "supervisor",
+) -> None:
+    """向 SSE 推送主 Agent 调用模型的 generating 事件（快速/循环路径可见）。
+
+    说明：
+        快速路径/确定性短路的合成阶段不走 Deep 图，langchain 回调不会触发
+        on_llm_start/end，这里手动补发 generating 事件，让执行流面板
+        能看到“主 Agent 调用模型生成回答”这一行（running → completed 同 id 去重）。
+    参数说明：
+        on_event: 可选实时事件回调；None 时静默返回。
+        event_id: 事件唯一 id（同一模型的 running/completed 用同一 id 去重）。
+        status: running / completed。
+        agent: 执行主体，默认 supervisor（主 Agent）。
+    """
+    if on_event is None:
+        return
+    on_event({
+        "event_id": event_id,
+        "type": "generating",
+        "tool": "llm",
+        "agent": agent,
+        "status": status,
+    })
+
+
 class SupervisorAgent:
     """Supervisor 主 Agent：持有预算，调度三个存储子 Agent 并合成回答。
 
@@ -200,6 +242,7 @@ class SupervisorAgent:
         conversation_memory: Any | None = None,
         memory_service: Any | None = None,
         general_agent: Any | None = None,
+        idempotency_registry: Any | None = None,
     ) -> None:
         self.settings = settings
         self.retrieval = retrieval
@@ -214,6 +257,8 @@ class SupervisorAgent:
         self.chat = chat
         # 开放域联网主 Agent：处理非本地知识库问题，支持 write_todos 与独立搜索。
         self.general_agent = general_agent
+        # 查询幂等注册表：Redis 优先，进程内存降级。
+        self.idempotency_registry = idempotency_registry
         # P2 会话持久化：Redis 写缓冲 + 异步 flush PG；None 表示不落库。
         self.session_persistence = session_persistence
         # P3 短期记忆：按 user_id 构造 ConversationMemoryManager 的工厂；None 表示不启用。
@@ -231,6 +276,10 @@ class SupervisorAgent:
         on_delta: Any | None = None,
         session_id: str | None = None,
         user_id: str = "anonymous",
+        idempotency_key: str | None = None,
+        regenerate_from_message_id: int | None = None,
+        regeneration_instruction: str = "",
+        cancel_event: Any | None = None,
     ) -> dict[str, Any]:
         """执行一次 Supervisor 调度的问答（Langfuse trace 包装）。
 
@@ -245,26 +294,77 @@ class SupervisorAgent:
                       边生成边回调文本片段（真流式），None 时保持全量生成。
             session_id: 会话编号；为空或不属于当前用户时自动创建新会话。
             user_id: 当前用户编号（匿名联调时为 anonymous）。
+            idempotency_key: 可选幂等键；同一用户重复提交时直接返回首次结果。
+            regenerate_from_message_id: 可选；重新生成时目标助手消息编号，后端找回原问题。
+            regeneration_instruction: 可选；重新生成附加指令，仅约束本次生成。
+            cancel_event: 可选 threading.Event；客户端断开后用于取消后续步骤。
         返回：
             与 QuestionAnswerAgent 兼容的响应结构，并新增
             agent_runs / slots / termination_reason / budget / session_id 字段。
         """
         if request_id:
             set_request_id(request_id)
-        # P2：解析会话归属（校验/创建），并把用户消息写入写缓冲。
+        run_id = f"run-{uuid.uuid4().hex[:12]}"
+        idempotency_claimed = False
+        if idempotency_key and self.idempotency_registry is not None:
+            idempotency_claimed = self.idempotency_registry.claim(
+                idempotency_key,
+                str(user_id),
+                run_id=run_id,
+                session_id=str(session_id or ""),
+            )
+            if not idempotency_claimed:
+                cached = self.idempotency_registry.lookup(
+                    idempotency_key, str(user_id)
+                )
+                return self._duplicate_response(question, cached)
+        # P2：解析会话归属（校验/创建）。
         resolved_session_id = self._resolve_session(session_id, user_id, question)
+        # P3 重新生成：解析原问题与版本组元数据；目标不存在时回退最近用户问题。
+        regeneration_meta: dict[str, Any] = {}
+        if regenerate_from_message_id and resolved_session_id and self.session_persistence is not None:
+            try:
+                regeneration_meta = self._resolve_regeneration(
+                    self.session_persistence.session_store_for(user_id),
+                    resolved_session_id,
+                    int(regenerate_from_message_id),
+                    regeneration_instruction,
+                )
+                if regeneration_meta.get("question"):
+                    question = str(regeneration_meta["question"])
+            except Exception as exc:  # noqa: BLE001 - 重生成目标异常时降级普通问答
+                LOGGER.warning("[regenerate] 解析重生成上下文失败: %s", exc)
+                if resolved_session_id:
+                    try:
+                        recent = self.session_persistence.session_store_for(
+                            user_id
+                        ).previous_user_message(resolved_session_id)
+                        if recent:
+                            question = str(recent.get("content") or "")
+                    except Exception as inner_exc:  # noqa: BLE001
+                        LOGGER.warning("[regenerate] 回退最近问题失败: %s", inner_exc)
         # P3：读取会话短期记忆包（Redis 优先、PG 回源；异常降级为空包）。
+        # 重新生成时只保留旧回答之前的轮次，避免旧回答及其后续内容污染本次生成。
         memory_packet: dict[str, Any] = {}
         if resolved_session_id and self.conversation_memory is not None:
             try:
-                memory_packet = (
-                    self.conversation_memory(str(user_id)).build_context(resolved_session_id)
-                    or {}
-                )
+                if regeneration_meta.get("regenerated_from_message_id"):
+                    memory_packet = (
+                        self.conversation_memory(str(user_id)).context_before_message(
+                            resolved_session_id,
+                            int(regeneration_meta["regenerated_from_message_id"]),
+                        )
+                        or {}
+                    )
+                else:
+                    memory_packet = (
+                        self.conversation_memory(str(user_id)).build_context(resolved_session_id)
+                        or {}
+                    )
             except Exception as exc:  # noqa: BLE001 - 记忆读取失败不阻塞问答
                 LOGGER.warning("[memory] 读取会话记忆失败: %s", exc)
-        # P4：读取长期记忆画像文本（Redis 画像缓存优先、PG 回源；异常降级为空）。
-        if self.memory_service is not None:
+        # P4：读取长期记忆画像文本；重新生成时不注入，避免旧回答之后的新画像混入。
+        if self.memory_service is not None and not regeneration_meta:
             try:
                 profile_text = (
                     self.memory_service(str(user_id)).context_text_for_user(str(user_id))
@@ -274,13 +374,40 @@ class SupervisorAgent:
                     memory_packet["profile_text"] = profile_text
             except Exception as exc:  # noqa: BLE001 - 记忆读取失败不阻塞问答
                 LOGGER.warning("[memory] 读取长期记忆失败: %s", exc)
+        # P5：读取会话级临时反馈要求（"需要改进"反馈归一化后的低权限回答要求）。
         if resolved_session_id and self.session_persistence is not None:
             try:
-                self.session_persistence.pending_message(
-                    user_id, resolved_session_id, "user", question
+                store = self.session_persistence.session_store_for(user_id)
+                guidances = store.list_feedback_guidances(resolved_session_id)
+                guidance_text = render_session_guidance(guidances)
+                if guidance_text:
+                    memory_packet["guidance_text"] = guidance_text
+            except Exception as exc:  # noqa: BLE001 - 反馈要求读取失败不阻塞问答
+                LOGGER.warning("[feedback] 读取会话反馈要求失败: %s", exc)
+        # P3：本次重新生成的附加指令一并注入（仅影响本次回答质量）。
+        if regeneration_meta.get("regeneration_instruction"):
+            memory_packet["regeneration_instruction"] = regeneration_meta[
+                "regeneration_instruction"
+            ]
+        # P2：用户消息直写 PG 并取回 message_id（版本组与记忆回填需要）。
+        # 重新生成复用原用户消息，不重复写入。
+        user_message_id: int | None = None
+        if resolved_session_id and self.session_persistence is not None and not regeneration_meta:
+            try:
+                saved = self.session_persistence.session_store_for(user_id).add_message(
+                    resolved_session_id, "user", question
                 )
+                user_message_id = int(saved.get("message_id") or 0) or None
             except Exception as exc:  # noqa: BLE001 - 持久化失败不阻塞问答
-                LOGGER.warning("[session] 用户消息入缓冲失败: %s", exc)
+                LOGGER.warning("[session] 用户消息直写失败: %s", exc)
+        partial_parts: list[str] = []
+
+        def record_delta(text: str) -> None:
+            """累计已展示文本并继续向 SSE 转发。"""
+            partial_parts.append(str(text))
+            if on_delta is not None:
+                on_delta(text)
+
         with root_trace_scope(
             name="supervisor_query",
             trace_id=request_id or None,
@@ -292,10 +419,19 @@ class SupervisorAgent:
         ) as root:
             try:
                 response = self._answer_impl(
-                    question, filters, top_k, on_event=on_event, on_delta=on_delta,
+                    question, filters, top_k, on_event=on_event, on_delta=record_delta,
                     memory_packet=memory_packet,
+                    cancel_event=cancel_event,
                 )
             except Exception as exc:
+                if idempotency_claimed and idempotency_key:
+                    self.idempotency_registry.fail(
+                        idempotency_key,
+                        str(user_id),
+                        run_id=run_id,
+                        session_id=resolved_session_id,
+                        error=f"{type(exc).__name__}: {exc}",
+                    )
                 update_observation(
                     root,
                     output={"error": f"{type(exc).__name__}: {exc}"},
@@ -321,20 +457,78 @@ class SupervisorAgent:
                     tags.append(f"session:{resolved_session_id}")
                 tags.append(f"user:{user_id}")
                 set_trace_tags(tags)
+        if cancel_event is not None and cancel_event.is_set():
+            response["termination_reason"] = "cancelled_by_client"
+            response["partial"] = True
+            partial_answer = "".join(partial_parts).strip()
+            if partial_answer:
+                response["answer"] = partial_answer
+            response.setdefault("warnings", []).append(
+                "客户端已断开，本次回答仅保留已生成的部分内容。"
+            )
         # P2：回答结束后落 assistant 消息 + agent_run 记录（异常隔离）。
-        run_id = ""
+        run_status = (
+            "cancelled"
+            if response.get("termination_reason") == "cancelled_by_client"
+            else "completed"
+        )
+        persisted: dict[str, Any] = {}
         if resolved_session_id and self.session_persistence is not None:
             try:
-                run_id = self._persist_turn(
-                    resolved_session_id, user_id, question, request_id, response
+                persisted = self._persist_turn(
+                    resolved_session_id,
+                    user_id,
+                    question,
+                    request_id,
+                    response,
+                    run_id=run_id,
+                    status=run_status,
+                    user_message_id=user_message_id,
+                    regeneration_meta=regeneration_meta or None,
                 )
             except Exception as exc:  # noqa: BLE001 - 持久化失败不阻塞回答
                 LOGGER.warning("[session] 回答落库失败: %s", exc)
-        # P3：把本轮问答写入会话短期记忆，供下一轮「这8次」类指代使用。
-        if resolved_session_id and self.conversation_memory is not None:
+        # P3：把本轮消息编号与版本元数据回填响应（SSE done 与前端消息操作需要）。
+        response["user_message_id"] = (
+            persisted.get("user_message_id")
+            or regeneration_meta.get("source_user_message_id")
+        )
+        response["assistant_message_id"] = persisted.get("assistant_message_id")
+        if regeneration_meta:
+            response["version_group_id"] = regeneration_meta.get("version_group_id") or ""
+            response["version"] = int(regeneration_meta.get("version") or 1)
+            response["regenerated_from_message_id"] = regeneration_meta.get(
+                "regenerated_from_message_id"
+            )
+            response["regeneration_instruction"] = (
+                regeneration_meta.get("regeneration_instruction") or ""
+            )
+            response["source_user_message_id"] = regeneration_meta.get(
+                "source_user_message_id"
+            )
+        else:
+            response["version_group_id"] = (
+                f"user-{response.get('user_message_id')}"
+                if response.get("user_message_id")
+                else ""
+            )
+            response["version"] = 1
+            response["source_user_message_id"] = response.get("user_message_id")
+        # P3：把本轮问答写入会话短期记忆（重新生成不新增轮次，避免同一问题出现多轮）。
+        if (
+            resolved_session_id
+            and self.conversation_memory is not None
+            and not regeneration_meta
+        ):
             try:
                 self._persist_memory(
-                    resolved_session_id, user_id, question, run_id, response
+                    resolved_session_id,
+                    user_id,
+                    question,
+                    run_id,
+                    response,
+                    user_message_id=persisted.get("user_message_id"),
+                    assistant_message_id=persisted.get("assistant_message_id"),
                 )
             except Exception as exc:  # noqa: BLE001 - 记忆写入失败不阻塞回答
                 LOGGER.warning("[memory] 写入会话记忆失败: %s", exc)
@@ -345,7 +539,81 @@ class SupervisorAgent:
             except Exception as exc:  # noqa: BLE001 - 长期记忆写入失败不阻塞回答
                 LOGGER.warning("[memory] 写入长期记忆候选失败: %s", exc)
         response["session_id"] = resolved_session_id
+        response["run_id"] = run_id
+        if idempotency_claimed and idempotency_key:
+            self.idempotency_registry.complete(
+                idempotency_key,
+                str(user_id),
+                run_id=run_id,
+                session_id=resolved_session_id,
+                response=response,
+                status=run_status,
+            )
+        record_route(str(response.get("route") or "other"))
         return response
+
+    def _duplicate_response(
+        self,
+        question: str,
+        cached: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        """把幂等命中转换为兼容响应，不执行检索或模型调用。
+
+        参数说明：
+            question: 当前重复提交的问题。
+            cached: 幂等注册表记录的首次请求信息。
+        返回：
+            completed 时返回首次响应快照；running/failed 时返回明确状态。
+        """
+        entry = dict(cached or {})
+        status = str(entry.get("status") or "unknown")
+        snapshot = entry.get("response")
+        if status == "completed" and isinstance(snapshot, dict):
+            result = dict(snapshot)
+            result["question"] = question
+            result["duplicate"] = True
+            result["session_id"] = (
+                entry.get("session_id") or result.get("session_id") or ""
+            )
+            result["run_id"] = entry.get("run_id") or result.get("run_id") or ""
+            result["termination_reason"] = (
+                result.get("termination_reason") or "completed"
+            )
+            record_route("duplicate")
+            return result
+        message = (
+            "该请求正在处理中，已通过幂等键去重，请稍后查询原会话结果。"
+            if status == "running"
+            else "该幂等键对应的请求此前未成功完成，请使用新的幂等键重试。"
+        )
+        result = {
+            "question": question,
+            "answer": message,
+            "route": "duplicate",
+            "llm_used": False,
+            "llm_status": f"idempotency_{status}",
+            "filters": {},
+            "reference_cases": [],
+            "cases": [],
+            "chunks": [],
+            "images": [],
+            "citations": [],
+            "warnings": [message],
+            "counts": None,
+            "delegation_replies": [],
+            "matched_cases": [],
+            "forecast_summary": {},
+            "forecast_tips": [],
+            "session_id": str(entry.get("session_id") or ""),
+            "run_id": str(entry.get("run_id") or ""),
+            "duplicate": True,
+            "termination_reason": f"idempotency_{status}",
+            "slots": {"route": "duplicate"},
+            "agent_runs": [],
+            "budget": {"steps": 0, "model_calls": 0, "tool_calls": 0},
+        }
+        record_route("duplicate")
+        return result
 
     def _resolve_session(
         self,
@@ -380,6 +648,63 @@ class SupervisorAgent:
             LOGGER.warning("[session] 创建会话失败: %s", exc)
             return ""
 
+    def _resolve_regeneration(
+        self,
+        store: Any,
+        session_id: str,
+        target_message_id: int,
+        instruction: str,
+    ) -> dict[str, Any]:
+        """解析重新生成的目标回答、原问题与版本组信息。
+
+        参数说明：
+            store: 绑定当前用户的会话仓储。
+            session_id: 会话编号。
+            target_message_id: 目标助手消息编号。
+            instruction: 重新生成附加指令（可选）。
+        返回：
+            {question, source_user_message_id, version_group_id, version,
+             regenerated_from_message_id, regeneration_instruction}；
+            目标不存在或找不到原问题时抛出 ValueError。
+        """
+        target = store.get_message(session_id, int(target_message_id))
+        if target is None or str(target.get("role") or "") != "assistant":
+            raise ValueError("目标助手消息不存在")
+        target_metadata = dict(target.get("metadata") or {})
+        source_user_message_id = int(
+            target_metadata.get("source_user_message_id") or 0
+        )
+        source_user = (
+            store.get_message(session_id, source_user_message_id)
+            if source_user_message_id
+            else None
+        )
+        if not source_user or str(source_user.get("role") or "") != "user":
+            source_user = store.previous_user_message(
+                session_id, int(target_message_id)
+            )
+        if not source_user:
+            raise ValueError("找不到这条回答对应的原问题")
+        source_user_message_id = int(source_user.get("message_id") or 0)
+        version_group_id = str(
+            target_metadata.get("version_group_id")
+            or f"user-{source_user_message_id}"
+        )
+        versions = [
+            int((item.get("metadata") or {}).get("version") or 1)
+            for item in store.list_messages(session_id)
+            if str((item.get("metadata") or {}).get("version_group_id") or "")
+            == version_group_id
+        ]
+        return {
+            "question": str(source_user.get("content") or ""),
+            "source_user_message_id": source_user_message_id or None,
+            "version_group_id": version_group_id,
+            "version": max(versions or [1]) + 1,
+            "regenerated_from_message_id": int(target_message_id),
+            "regeneration_instruction": str(instruction or "").strip(),
+        }
+
     def _persist_turn(
         self,
         session_id: str,
@@ -387,15 +712,27 @@ class SupervisorAgent:
         question: str,
         request_id: str,
         response: dict[str, Any],
-    ) -> None:
-        """把一轮问答的 assistant 消息与 agent_run 写入写缓冲并触发异步 flush。
+        *,
+        run_id: str,
+        status: str,
+        user_message_id: int | None = None,
+        regeneration_meta: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """把一轮问答的 assistant 消息与 agent_run 落库，并返回本轮消息编号。
 
         参数说明：
             session_id: 已解析的会话编号。
             user_id: 当前用户编号。
-            question: 用户问题。
+            question: 用户问题（重生成时为原问题）。
             request_id: Langfuse trace 贯穿 ID（写入 agent_runs.trace_id）。
             response: _answer_impl 的完整响应字典。
+            run_id: 本轮预先分配的运行编号，供幂等与取消状态复用。
+            status: completed / cancelled 等终态。
+            user_message_id: 本轮用户消息的 PG 编号（普通问答已直写回）。
+            regeneration_meta: 重新生成元数据（非空时写入版本组字段）。
+        返回：
+            {run_id, user_message_id, assistant_message_id}；任一环节失败时对应
+            编号为 None，不抛异常（持久化失败不阻塞回答）。
         """
         metadata: dict[str, Any] = {}
         for key in (
@@ -406,6 +743,35 @@ class SupervisorAgent:
             value = response.get(key)
             if value:
                 metadata[key] = value
+        if response.get("partial"):
+            metadata["partial"] = True
+        # P3：版本组元数据（普通回答 user-{用户消息} 组 version=1；重生成续接原组版本）。
+        if regeneration_meta:
+            metadata["regenerated_from_message_id"] = regeneration_meta.get(
+                "regenerated_from_message_id"
+            )
+            metadata["regeneration_instruction"] = (
+                regeneration_meta.get("regeneration_instruction") or ""
+            )
+            metadata["source_user_message_id"] = regeneration_meta.get(
+                "source_user_message_id"
+            )
+            metadata["version_group_id"] = (
+                regeneration_meta.get("version_group_id") or ""
+            )
+            metadata["version"] = int(regeneration_meta.get("version") or 1)
+        else:
+            metadata.update(
+                {
+                    "regenerated_from_message_id": None,
+                    "regeneration_instruction": "",
+                    "source_user_message_id": user_message_id,
+                    "version_group_id": (
+                        f"user-{user_message_id}" if user_message_id else ""
+                    ),
+                    "version": 1,
+                }
+            )
         self.session_persistence.pending_message(
             user_id, session_id, "assistant",
             response.get("answer") or "", metadata,
@@ -415,7 +781,6 @@ class SupervisorAgent:
             "chunks": response.get("chunks") or [],
             "images": response.get("images") or [],
         }
-        run_id = f"run-{uuid.uuid4().hex[:12]}"
         self.session_persistence.pending_agent_run(
             user_id=user_id,
             session_id=session_id,
@@ -426,9 +791,21 @@ class SupervisorAgent:
             trace_id=request_id or None,
             evidence=evidence,
             metadata=metadata,
+            status=status,
         )
+        # P3：轮次结束立即落库取回 assistant message_id（SSE done 与消息操作需要），
+        # 同时保留后台兜底 flush（flush_turn 失败时稍后重试）。
+        ids: dict[str, Any] = {}
+        try:
+            ids = self.session_persistence.flush_turn(user_id, session_id) or {}
+        except Exception as exc:  # noqa: BLE001 - 立即落库失败不阻塞回答
+            LOGGER.warning("[session] 轮次立即落库失败: %s", exc)
         self.session_persistence.schedule_flush(user_id, session_id)
-        return run_id
+        return {
+            "run_id": run_id,
+            "user_message_id": ids.get("user_message_id") or user_message_id,
+            "assistant_message_id": ids.get("assistant_message_id"),
+        }
 
     def _persist_memory(
         self,
@@ -437,6 +814,9 @@ class SupervisorAgent:
         question: str,
         run_id: str,
         response: dict[str, Any],
+        *,
+        user_message_id: int | None = None,
+        assistant_message_id: int | None = None,
     ) -> None:
         """把本轮问答写入会话短期记忆（case_refs 独立保留，支持跨轮指代）。
 
@@ -446,8 +826,12 @@ class SupervisorAgent:
             question: 用户问题。
             run_id: 本轮运行记录编号（幂等去重用）。
             response: _answer_impl 的完整响应字典。
+            user_message_id: 本轮用户消息编号（重新生成时可回读原问题轮次）。
+            assistant_message_id: 本轮助手消息编号（记忆覆盖游标用）。
         """
         turn = {
+            "user_message_id": user_message_id or 0,
+            "assistant_message_id": assistant_message_id or 0,
             "question": question,
             "answer": response.get("answer") or "",
             "agent_type": "supervisor",
@@ -511,6 +895,7 @@ class SupervisorAgent:
         on_event: Any | None = None,
         on_delta: Any | None = None,
         memory_packet: dict[str, Any] | None = None,
+        cancel_event: Any | None = None,
     ) -> dict[str, Any]:
         """执行一次 Supervisor 调度的问答（不建 trace，供 answer 包装调用）。
 
@@ -523,7 +908,10 @@ class SupervisorAgent:
             与 QuestionAnswerAgent 兼容的响应结构，并新增
             agent_runs / slots / termination_reason / budget 字段。
         """
-        tracker = BudgetTracker(self.budget)
+        tracker = BudgetTracker(
+            self.budget,
+            cancel_event=cancel_event,
+        )
         # P3：相关性闸门——与本地知识库无关的问题直接走联网搜索，
         # 不触发任何 KB 检索/意图解析/子 Agent 委派。
         with child_trace_scope(
@@ -549,6 +937,7 @@ class SupervisorAgent:
                 tracker,
                 on_event=on_event,
                 on_delta=on_delta,
+                cancel_event=cancel_event,
             )
         intent = parse_query_intent(
             question,
@@ -639,6 +1028,7 @@ class SupervisorAgent:
             return self._run_deep_agent(
                 question, filters, top_k, slots, fast, tracker,
                 on_event=on_event, on_delta=on_delta,
+                cancel_event=cancel_event,
             )
         return self._run_agent_loop(
             question, filters, top_k, slots, fast, tracker,
@@ -652,6 +1042,7 @@ class SupervisorAgent:
         tracker: BudgetTracker,
         on_event: Any | None = None,
         on_delta: Any | None = None,
+        cancel_event: Any | None = None,
     ) -> dict[str, Any]:
         """开放域联网搜索回答：不携带 KB 上下文，构造与现有响应兼容的结构。
 
@@ -670,10 +1061,40 @@ class SupervisorAgent:
                     tracker,
                     on_event=on_event,
                     on_delta=on_delta,
+                    cancel_event=cancel_event,
                 )
                 if planned is not None:
                     return planned
-            except Exception:
+            except Exception as exc:
+                if isinstance(exc, CancelledByClientError) or (
+                    cancel_event is not None and cancel_event.is_set()
+                ):
+                    response = {
+                        "question": question,
+                        "answer": "",
+                        "route": "cancelled",
+                        "llm_used": False,
+                        "llm_status": "cancelled_by_client",
+                        "filters": {},
+                        "reference_cases": [],
+                        "cases": [],
+                        "chunks": [],
+                        "images": [],
+                        "citations": [],
+                        "warnings": ["客户端已断开，已停止开放域检索。"],
+                        "counts": None,
+                        "delegation_replies": [],
+                        "matched_cases": [],
+                        "forecast_summary": {},
+                        "forecast_tips": [],
+                    }
+                    return self._finalize(
+                        response,
+                        {"route": "cancelled"},
+                        tracker,
+                        [],
+                        TerminationReason.CANCELLED_BY_CLIENT.value,
+                    )
                 # 开放域图失败时继续走旧版单次联网回答，保证服务可用。
                 pass
 
@@ -746,6 +1167,7 @@ class SupervisorAgent:
         *,
         on_event: Any | None = None,
         on_delta: Any | None = None,
+        cancel_event: Any | None = None,
     ) -> dict[str, Any] | None:
         """执行开放域规划 Agent，并实时转发规划、工具和回答事件。
 
@@ -776,10 +1198,11 @@ class SupervisorAgent:
             callbacks.append(event_handler)
         with a_route_scope():
             with stream_emit(on_delta):
-                result = self.general_agent.invoke(
-                    {"messages": [HumanMessage(content=task_text)]},
-                    config={"callbacks": callbacks},
-                )
+                with cancellation_scope(cancel_event):
+                    result = self.general_agent.invoke(
+                        {"messages": [HumanMessage(content=task_text)]},
+                        config={"callbacks": callbacks},
+                    )
         flush_langfuse()
         messages = result.get("messages") or []
         answer = _extract_final_answer(messages)
@@ -1047,9 +1470,13 @@ class SupervisorAgent:
                 input={"route": result.route},
             ) as span:
                 if on_delta is not None and hasattr(self.qa, "synthesize_stream"):
+                    _emit_llm_event(on_event, "loop-llm-synthesize", status="running")
                     response = self._synthesize_streaming(result, on_delta)
+                    _emit_llm_event(on_event, "loop-llm-synthesize", status="completed")
                 else:
+                    _emit_llm_event(on_event, "loop-llm-synthesize", status="running")
                     response = self.qa.synthesize(result)
+                    _emit_llm_event(on_event, "loop-llm-synthesize", status="completed")
                 update_observation(span, output={
                     "llm_used": response.get("llm_used"),
                 })
@@ -1074,6 +1501,7 @@ class SupervisorAgent:
         tracker: BudgetTracker,
         on_event: Any | None = None,
         on_delta: Any | None = None,
+        cancel_event: Any | None = None,
     ) -> dict[str, Any]:
         """Deep Agents 生产路径：确定性预检 → 图委派（plan + 子 Agent）→ 证据合并 → 合成。
 
@@ -1155,9 +1583,13 @@ class SupervisorAgent:
                     input={"route": result.route, "deterministic": True},
                 ) as span:
                     if on_delta is not None and hasattr(self.qa, "synthesize_stream"):
+                        _emit_llm_event(on_event, "deep-prepass-llm", status="running")
                         response = self._synthesize_streaming(result, on_delta)
+                        _emit_llm_event(on_event, "deep-prepass-llm", status="completed")
                     else:
+                        _emit_llm_event(on_event, "deep-prepass-llm", status="running")
                         response = self.qa.synthesize(result)
+                        _emit_llm_event(on_event, "deep-prepass-llm", status="completed")
                     update_observation(span, output={
                         "llm_used": response.get("llm_used"),
                     })
@@ -1169,6 +1601,7 @@ class SupervisorAgent:
                 task_text,
                 on_event=on_event,
                 on_delta=on_delta,
+                cancel_event=cancel_event,
             )
             # 3) 从图输出消息提取计划步骤、委派记录与结构化证据。
             plan_steps, delegation_runs, evidence = _extract_deep_evidence(graph_result)
@@ -1214,6 +1647,18 @@ class SupervisorAgent:
                 # 跳过带单位数值断言，避免“相似度 85%”被当作证据数值误杀；
                 # 普通路由保持严格校验。
                 check_numbers = slots.get("route") != "similar_cases"
+                # P1-2：主 Agent 最后一条回答"过弱"（很短且无任何证据引用/数值）时
+                # 视为未有效回答，改走证据约束合成，避免敷衍/编造内容直接透传；
+                # 相似个例路由保持 B-1 语义，跳过该兜底。
+                if (
+                    check_numbers
+                    and final_answer
+                    and _final_answer_too_weak(final_answer, result)
+                ):
+                    result.warnings.append(
+                        "Deep Agent 最终回答过短且未引用证据，已改用证据约束合成。"
+                    )
+                    final_answer = ""
                 if final_answer:
                     verified = verify_answer_against_evidence(
                         final_answer, result, check_numbers=check_numbers,
@@ -1265,6 +1710,7 @@ class SupervisorAgent:
         task_text: str,
         on_event: Any | None = None,
         on_delta: Any | None = None,
+        cancel_event: Any | None = None,
     ) -> dict[str, Any]:
         """调用 Deep Agents 图；A 路线开启时挂 Langfuse callback 展开图内 span。
 
@@ -1287,16 +1733,18 @@ class SupervisorAgent:
         if not callbacks:
             # 未启用 A 路线且非流式：保持原有调用方式（LangGraph 自动生成 callback）。
             with stream_emit(on_delta):
-                result = self.deep_agent.invoke(
-                    {"messages": [HumanMessage(content=task_text)]}
-                )
+                with cancellation_scope(cancel_event):
+                    result = self.deep_agent.invoke(
+                        {"messages": [HumanMessage(content=task_text)]}
+                    )
         else:
             with a_route_scope():
                 with stream_emit(on_delta):
-                    result = self.deep_agent.invoke(
-                        {"messages": [HumanMessage(content=task_text)]},
-                        config={"callbacks": callbacks},
-                    )
+                    with cancellation_scope(cancel_event):
+                        result = self.deep_agent.invoke(
+                            {"messages": [HumanMessage(content=task_text)]},
+                            config={"callbacks": callbacks},
+                        )
             # 主动冲刷，让 deep 图内的 span 尽快导出可见。
             flush_langfuse()
         if event_handler is not None:
@@ -1403,8 +1851,37 @@ class SupervisorAgent:
     ) -> dict[str, Any]:
         """预算超限或异常时降级回确定性单轮管线。"""
         warnings = [f"Agent 循环终止：{reason}"]
+        record_budget_termination(reason)
+        record_fallback("agent_runtime", reason)
         if extra_warning:
             warnings.append(extra_warning)
+        if reason == TerminationReason.CANCELLED_BY_CLIENT.value:
+            response = {
+                "question": question,
+                "answer": "",
+                "route": "cancelled",
+                "llm_used": False,
+                "llm_status": "cancelled_by_client",
+                "filters": {},
+                "reference_cases": [],
+                "cases": [],
+                "chunks": [],
+                "images": [],
+                "citations": [],
+                "warnings": warnings,
+                "counts": None,
+                "delegation_replies": [],
+                "matched_cases": [],
+                "forecast_summary": {},
+                "forecast_tips": [],
+            }
+            return self._finalize(
+                response,
+                slots,
+                tracker,
+                runs,
+                TerminationReason.CANCELLED_BY_CLIENT.value,
+            )
         try:
             with child_trace_scope(
                 name="degraded", as_type="chain", input={"reason": reason},
@@ -1439,6 +1916,10 @@ class SupervisorAgent:
         request_id: str = "",
         session_id: str | None = None,
         user_id: str = "anonymous",
+        idempotency_key: str | None = None,
+        regenerate_from_message_id: int | None = None,
+        regeneration_instruction: str = "",
+        cancel_event: Any | None = None,
     ) -> Any:
         """以 SSE 事件流输出 Supervisor 调度结果（含实时 agent 执行事件）。
 
@@ -1447,6 +1928,10 @@ class SupervisorAgent:
             filters: 可选 QueryFilters，显式覆盖文本推断。
             top_k: 检索候选数。
             request_id: HTTP 请求贯穿 ID，透传给 answer 供 Langfuse trace 关联。
+            idempotency_key: 可选幂等键，重复请求直接返回首次结果。
+            regenerate_from_message_id: 可选；重新生成目标助手消息编号。
+            regeneration_instruction: 可选；重新生成附加指令。
+            cancel_event: 可选取消事件，客户端断开后停止后续步骤。
         返回：
             事件迭代器：agent_event（实时执行步骤）→ retrieval（证据摘要）
             → delta（回答增量）→ done（完成）。
@@ -1473,10 +1958,23 @@ class SupervisorAgent:
 
         def run() -> None:
             try:
+                optional_kwargs: dict[str, Any] = {}
+                if idempotency_key is not None:
+                    optional_kwargs["idempotency_key"] = idempotency_key
+                if cancel_event is not None:
+                    optional_kwargs["cancel_event"] = cancel_event
+                if regenerate_from_message_id is not None:
+                    optional_kwargs["regenerate_from_message_id"] = int(
+                        regenerate_from_message_id
+                    )
+                    optional_kwargs["regeneration_instruction"] = (
+                        regeneration_instruction or ""
+                    )
                 response = self.answer(
                     question, filters=filters, top_k=top_k,
                     request_id=request_id, on_event=on_event, on_delta=on_delta,
                     session_id=session_id, user_id=user_id,
+                    **optional_kwargs,
                 )
                 events_q.put(("result", response))
             except BaseException as exc:  # noqa: BLE001 - 透传异常让 SSE 展示失败
@@ -1486,7 +1984,37 @@ class SupervisorAgent:
             target=run, daemon=True, name="supervisor-stream-worker",
         ).start()
         while True:
-            kind, payload = events_q.get()
+            try:
+                kind, payload = events_q.get(timeout=0.3)
+            except queue.Empty:
+                if cancel_event is not None and cancel_event.is_set():
+                    response = {
+                        "question": question,
+                        "answer": "".join(streamed_parts).strip(),
+                        "route": "cancelled",
+                        "llm_used": bool(streamed_parts),
+                        "llm_status": "cancelled_by_client",
+                        "filters": {},
+                        "reference_cases": [],
+                        "cases": [],
+                        "chunks": [],
+                        "images": [],
+                        "citations": [],
+                        "warnings": ["客户端已断开，本次回答仅保留已生成的部分内容。"],
+                        "counts": None,
+                        "delegation_replies": [],
+                        "matched_cases": [],
+                        "forecast_summary": {},
+                        "forecast_tips": [],
+                        "session_id": session_id or "",
+                        "termination_reason": "cancelled_by_client",
+                        "partial": True,
+                        "slots": {"route": "cancelled"},
+                        "agent_runs": [],
+                        "budget": {"steps": 0, "model_calls": 0, "tool_calls": 0},
+                    }
+                    break
+                continue
             if kind == "event":
                 # 嵌套 event 字段：record 自带的 type（plan/delegate/tool）不与
                 # SSE 事件类型 agent_event 冲突，前端从 data.event 取执行记录。
@@ -1562,7 +2090,15 @@ def _compact_stream_payload(response: dict[str, Any]) -> dict[str, Any]:
         "citations": response.get("citations") or [],
         "web_search": response.get("web_search"),
         "termination_reason": response.get("termination_reason"),
+        "partial": bool(response.get("partial")),
         "budget": response.get("budget"),
+        # P3：本轮消息编号（done 前可先落地，前端尽早启用消息操作）。
+        "message_id": response.get("assistant_message_id"),
+        "version_group_id": response.get("version_group_id") or "",
+        "version": int(response.get("version") or 1),
+        "regenerated_from_message_id": response.get("regenerated_from_message_id"),
+        "regeneration_instruction": response.get("regeneration_instruction") or "",
+        "source_user_message_id": response.get("source_user_message_id"),
     }
     for key in ("reference_cases", "warnings", "agent_runs"):
         value = response.get(key)
@@ -1612,7 +2148,16 @@ def _compact_done_payload(response: dict[str, Any]) -> dict[str, Any]:
         "citations": response.get("citations") or [],
         "web_search": response.get("web_search"),
         "termination_reason": response.get("termination_reason"),
+        "partial": bool(response.get("partial")),
         "budget": response.get("budget"),
+        # P3：本轮助手消息编号与版本组信息，供前端启用消息操作与版本切换。
+        "message_id": response.get("assistant_message_id"),
+        "user_message_id": response.get("user_message_id"),
+        "version_group_id": response.get("version_group_id") or "",
+        "version": int(response.get("version") or 1),
+        "regenerated_from_message_id": response.get("regenerated_from_message_id"),
+        "regeneration_instruction": response.get("regeneration_instruction") or "",
+        "source_user_message_id": response.get("source_user_message_id"),
     }
     for key in ("warnings", "agent_runs", "matched_cases", "forecast_tips"):
         value = response.get(key)
@@ -1910,12 +2455,18 @@ def _compose_deep_task(question: str, state: AgentState) -> str:
     else:
         if state.cases:
             lines.append("已定位个例：")
-            for case in state.cases[:10]:
+            for case in state.cases[:MAX_CASES_IN_CONTEXT]:
                 date_range = (
                     f"（{case.start_date}~{case.end_date or ''}）"
                     if case.start_date else ""
                 )
                 lines.append(f"- {case.title}{date_range}")
+            hidden = len(state.cases) - min(len(state.cases), MAX_CASES_IN_CONTEXT)
+            if hidden > 0:
+                lines.append(
+                    f"（另有 {hidden} 个未列出，共 {len(state.cases)} 个；"
+                    "需要时按下方白名单 case_ids 取详情）"
+                )
         case_ids = [case.case_id for case in state.cases[:50]]
         if not case_ids and state.counts:
             case_ids = list(state.counts.case_ids[:50])
@@ -1952,6 +2503,21 @@ def _compose_deep_task(question: str, state: AgentState) -> str:
         lines.append("")
         lines.append("【用户画像与长期偏好】")
         lines.append(profile_text)
+        lines.append("")
+    # P5：注入会话级临时反馈要求（低权限，仅影响回答质量，不改变检索范围）。
+    guidance_text = str((memory_packet.get("guidance_text") or "")).strip()
+    if guidance_text:
+        lines.append("")
+        lines.append("【会话反馈要求】")
+        lines.append(guidance_text)
+        lines.append("")
+    # P3：重新生成的附加指令单独成段（低权限，仅影响本次回答质量）。
+    regeneration_instruction = str(
+        (memory_packet.get("regeneration_instruction") or "")).strip()
+    if regeneration_instruction:
+        lines.append("")
+        lines.append("【本次重新生成要求】")
+        lines.append(regeneration_instruction)
         lines.append("")
     # M1：无论 route 是否 similar_cases，都注入子 Agent 触发场景说明，
     # 把"是否需要相似个例参考"的判断权交给主 Agent（不依赖硬编码关键词）。
@@ -2146,6 +2712,42 @@ def _parse_tool_json(content: Any) -> dict[str, Any] | None:
     except (TypeError, ValueError):
         return None
     return parsed if isinstance(parsed, dict) else None
+
+
+def _final_answer_too_weak(answer: str, result: Any) -> bool:
+    """判断主 Agent 最后一条回答是否"过弱"（短且无任何证据引用/数值）。
+
+    参数说明：
+        answer: 主 Agent 最终回答文本。
+        result: 已装配证据的检索结果。
+    返回：
+        True 表示回答过短且未引用证据，应回退证据约束合成。
+    """
+    text = answer.strip()
+    if len(text) >= 80:
+        return False
+    return not _answer_has_evidence_refs(text, result)
+
+
+def _answer_has_evidence_refs(text: str, result: Any) -> bool:
+    """检查回答是否引用了证据（数值 / [Px] 引用标记 / 个例标题或编号）。
+
+    参数说明：
+        text: 主 Agent 最终回答文本。
+        result: 已装配证据的检索结果。
+    返回：
+        True 表示回答包含至少一种证据引用。
+    """
+    if re.search(r"\d", text):
+        return True
+    if "[P" in text or "【P" in text:
+        return True
+    for case in result.cases:
+        if case.title and case.title in text:
+            return True
+        if case.case_code and case.case_code in text:
+            return True
+    return False
 
 
 def _extract_final_answer(messages: list[Any]) -> str:

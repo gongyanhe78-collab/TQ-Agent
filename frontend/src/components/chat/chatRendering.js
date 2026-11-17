@@ -62,3 +62,17 @@ export const resolveMarkdownImage = (event, message) => {
   const image = (message.images || []).find((item) => String(item.image_id || "") === imageId);
   return image ? { ...image, image_id: imageId } : { image_id: imageId, url: "" };
 };
+
+
+// 只有已经落库且不再流式生成的回答才允许执行消息级操作（复制/反馈/分享/导出）。
+export const showMessageActions = (message, sessionId) =>
+  Boolean(
+    sessionId &&
+      message?.role === "assistant" &&
+      message?.message_id &&
+      message?.status === "completed"
+  );
+
+// 消息级 PDF 已经直接下载，历史 metadata 中即使保留记录也不应重新显示报告卡。
+export const visibleReports = (message) =>
+  (message.reports || []).filter((report) => report.report_mode !== "message_export");

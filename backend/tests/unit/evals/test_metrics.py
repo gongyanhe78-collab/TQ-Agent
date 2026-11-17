@@ -96,9 +96,9 @@ class TestAnswerMetrics(unittest.TestCase):
     def test_abstention_accuracy(self) -> None:
         """拒答准确率只统计期望无结果的样例。"""
         results = [
-            _result(expected_case_codes=[], expected_chunk_ids=[], actual_case_codes=[], abstained=True),
-            _result(expected_case_codes=[], expected_chunk_ids=[], actual_case_codes=[], abstained=False),
-            _result(expected_case_codes=["2025-07-03"], abstained=False),
+            _result(category="故障", expected_case_codes=[], expected_chunk_ids=[], actual_case_codes=[], abstained=True),
+            _result(category="故障", expected_case_codes=[], expected_chunk_ids=[], actual_case_codes=[], abstained=False),
+            _result(category="检索", expected_case_codes=["2025-07-03"], abstained=False),
         ]
         self.assertEqual(abstention_accuracy(results), 0.5)
 

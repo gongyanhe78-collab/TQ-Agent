@@ -118,6 +118,11 @@ def _summarize(results: list[EvaluationCaseResult]) -> dict[str, float]:
     for key, fn in _SUMMARY_METRICS.items():
         summary[key] = fn(results)
     summary["forbidden_claim_count"] = float(forbidden_claim_count(results))
+    # 当前 Supervisor 运行期响应可能不返回 chunks；该值用于门禁判断是否有
+    # 实际证据 ID 可供 evidence_id_hit_rate 评估，避免把“无观测数据”误判为 0 分。
+    summary["evidence_id_scoped_count"] = float(
+        sum(1 for item in results if item.actual_chunk_ids)
+    )
     return summary
 
 

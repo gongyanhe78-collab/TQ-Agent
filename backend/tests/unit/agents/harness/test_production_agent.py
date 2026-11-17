@@ -18,6 +18,8 @@ from app.agents.harness.stream_model_middleware import (
     StreamModelMiddleware,
     stream_emit,
 )
+from app.agents.harness.cancellation import CancellationMiddleware
+from app.agents.harness.repeat_guard import RepeatCallGuardMiddleware
 from app.core.config import Settings
 
 
@@ -348,6 +350,9 @@ class TestChineseTodoPrompt(unittest.TestCase):
         self.assertIn("最终答案必须用中文", _WRITE_TODOS_SYSTEM_PROMPT)
         self.assertIn("禁止并行多次调用", _WRITE_TODOS_SYSTEM_PROMPT)
         self.assertIn("收尾要求", _WRITE_TODOS_TOOL_DESCRIPTION)
+        # P0-3：write_todos 契约提示明确 todos 必填，避免模型漏传字段被拒。
+        self.assertIn("todos 参数", _WRITE_TODOS_SYSTEM_PROMPT)
+        self.assertIn("必须传入 todos", _WRITE_TODOS_TOOL_DESCRIPTION)
         self.assertIn("最终答案用中文", _WRITE_TODOS_TOOL_DESCRIPTION)
 
     def test_build_production_agent_uses_custom_todo_middleware(self) -> None:
@@ -359,12 +364,19 @@ class TestChineseTodoPrompt(unittest.TestCase):
         with patch("deepagents.create_deep_agent") as mock_create:
             build_production_agent(_settings(), _FakeClient([]), _fake_tools())
         middleware = mock_create.call_args.kwargs["middleware"]
-        self.assertEqual(len(middleware), 2)
+        self.assertEqual(len(middleware), 4)
+        self.assertTrue(
+            any(isinstance(item, RepeatCallGuardMiddleware) for item in middleware)
+        )
+
         mw = next(item for item in middleware if hasattr(item, "system_prompt"))
         self.assertEqual(mw.system_prompt, _WRITE_TODOS_SYSTEM_PROMPT)
         self.assertEqual(mw.tool_description, _WRITE_TODOS_TOOL_DESCRIPTION)
         self.assertTrue(
             any(isinstance(item, StreamModelMiddleware) for item in middleware)
+        )
+        self.assertTrue(
+            any(isinstance(item, CancellationMiddleware) for item in middleware)
         )
 
     def test_production_prompt_has_cross_turn_rule(self) -> None:
@@ -374,6 +386,15 @@ class TestChineseTodoPrompt(unittest.TestCase):
         self.assertIn("强制白名单", _PRODUCTION_SYSTEM_PROMPT)
         self.assertIn("禁止按日期窗/灾种重新全库检索", _PRODUCTION_SYSTEM_PROMPT)
         self.assertIn("委派 milvus_agent / object_agent 时，case_ids 必须等于该白名单", _PRODUCTION_SYSTEM_PROMPT)
+
+
+    def test_production_prompt_has_delegation_and_case_id_rules(self) -> None:
+        """P0-3：主 Agent 提示词应明确委派目标白名单与 case_id 原样复制规则。"""
+        from app.agents.harness.deep_agents_runtime import _PRODUCTION_SYSTEM_PROMPT
+        self.assertIn("委派目标只能是子 Agent", _PRODUCTION_SYSTEM_PROMPT)
+        self.assertIn("禁止把工具名当作委派目标", _PRODUCTION_SYSTEM_PROMPT)
+        self.assertIn("case_id 必须从任务文本", _PRODUCTION_SYSTEM_PROMPT)
+        self.assertIn("禁止用完全相同参数重复调用", _PRODUCTION_SYSTEM_PROMPT)
 
 
 if __name__ == "__main__":

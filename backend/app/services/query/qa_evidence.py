@@ -7,6 +7,12 @@ from typing import Any
 
 from .models import CaseEvidence, MetricEvidence, RetrievalResult
 
+# 单个候选个例在上下文中展示的上限：命中数超过该值时展示前 N 个，
+# 并在证据块末尾追加“另有 X 个未展示”的提示，避免模型误以为命中总数只有 N。
+# 之前硬编码 cases[:8] 会把 2-3 月命中静默丢弃（如 13 个只展示 8 个），
+# 导致结构化事实“必须等于 13”与证据块只有 8 个互相矛盾而拒绝回答。
+MAX_CASES_IN_CONTEXT = 15
+
 SYSTEM_PROMPT = """你是山西省气象灾害个例分析助手。
 只能依据给定的结构化个例与文本证据回答，不得补充材料外事实。
 文本证据使用 [C1]、[C2] 引用，结构化个例和指标使用 [P1]、[P2] 引用。
@@ -19,7 +25,8 @@ SYSTEM_PROMPT = """你是山西省气象灾害个例分析助手。
 列举多个个例时必须给出个例名称或日期，不得只写 P1、P2 等编号。
 个例的实际发生日期以证据块中的“日期”字段为准；列举个例时必须给出个例名称与实际发生日期，不得使用其他形式的时间编号。
 结构化字段与文本冲突时，以文本原文为准并指出差异。
-回答使用中文，先给结论，再给依据。"""
+回答使用中文，先给结论，再给依据。
+最终回答只输出结论正文：禁止出现思考过程、排除说明、重新审视、修正统计、自我修正或互相矛盾的总量表述（如先写 6 次又改口 11 次）。发现数字需要修正时，只输出修正后的最终数字，不要描述修正过程。"""
 
 _CITATION_PATTERN = re.compile(r"[\[【]([RPIC]\d+)[\]】]")
 
@@ -43,6 +50,17 @@ def _date_range(case: CaseEvidence) -> str:
     return "日期未知"
 
 
+def _displayed_case_count(result: RetrievalResult) -> int:
+    """计算本次证据块实际展示的候选个例数量（不超过上限）。
+
+    参数说明：
+        result: 已装载个例/文本/图件证据的检索结果。
+    返回：
+        证据块中实际展示的候选个例个数（min(len(cases), MAX_CASES_IN_CONTEXT)）。
+    """
+    return min(len(result.cases), MAX_CASES_IN_CONTEXT)
+
+
 def build_context_blocks(
     result: RetrievalResult,
     max_context_chunks: int,
@@ -56,7 +74,8 @@ def build_context_blocks(
             f"区域：{'、'.join(case.regions) or '无'}\n"
             f"指标：{metric_summary(case) or '无'}"
         )
-    for index, case in enumerate(result.cases[:8], start=1):
+    displayed = result.cases[:MAX_CASES_IN_CONTEXT]
+    for index, case in enumerate(displayed, start=1):
         warning_text = "；".join(
             f"{item.issue_time} {item.warning_type}{item.level}"
             for item in case.warnings[:4]
@@ -67,6 +86,15 @@ def build_context_blocks(
             f"区域：{'、'.join(case.regions) or '无'}\n"
             f"指标：{metric_summary(case) or '无'}\n"
             f"预警：{warning_text or '无'}"
+        )
+    # 截断提示：命中数超过展示上限时明确告知模型总数与未展示数量，
+    # 避免模型把“证据块只有 N 个”误当成“命中总数只有 N”而漏答。
+    hidden = len(result.cases) - len(displayed)
+    if hidden > 0:
+        blocks.append(
+            f"【提示】本次共命中 {len(result.cases)} 个候选个例，"
+            f"证据块仅展示前 {len(displayed)} 个，另有 {hidden} 个未展示；"
+            "回答中的灾害次数/个例总数仍以提示的总数为准。"
         )
     for index, chunk in enumerate(result.chunks[:max_context_chunks], start=1):
         blocks.append(
@@ -117,11 +145,22 @@ def build_structured_facts(result: RetrievalResult) -> str:
     facts: list[str] = []
     case_count = len(result.cases)
     if case_count:
-        facts.append(
-            f"本次命中 {case_count} 个候选个例（编号见下方证据块），"
-            f"回答中的灾害次数/个例总数必须等于 {case_count}，"
-            "不得自行推断、排除或增加任何命中的个例。"
-        )
+        displayed_count = _displayed_case_count(result)
+        # 展示数与总数对齐：全部展示时只约束总数；被截断时同时给出
+        # 展示数与总数，避免“必须等于 case_count”与证据块编号数量矛盾。
+        if displayed_count < case_count:
+            facts.append(
+                f"本次命中 {case_count} 个候选个例（证据块展示前 {displayed_count} 个，"
+                f"另有 {case_count - displayed_count} 个未展示），"
+                f"回答中的灾害次数/个例总数必须等于 {case_count}，"
+                "不得自行推断、排除或增加任何命中的个例。"
+            )
+        else:
+            facts.append(
+                f"本次命中 {case_count} 个候选个例（编号见下方证据块），"
+                f"回答中的灾害次数/个例总数必须等于 {case_count}，"
+                "不得自行推断、排除或增加任何命中的个例。"
+            )
     if result.counts and result.counts.total > 0:
         group_text = "；".join(
             f"{item.key} {item.count}次" for item in result.counts.groups[:10]
@@ -157,7 +196,7 @@ def build_citations(
             "title": case.title,
             "evidence_type": "structured_case",
         }
-        for index, case in enumerate(result.cases[:8], start=1)
+        for index, case in enumerate(result.cases[:MAX_CASES_IN_CONTEXT], start=1)
     ])
     citations.extend([
         {

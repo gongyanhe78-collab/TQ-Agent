@@ -245,7 +245,7 @@ def build_subagent_specs(
                 "检索结果已足够支撑回答时立即停止调用并给出结论，最多检索 3 次。"
             ),
             "tools": [by_name["milvus_search_chunks"]],
-            "middleware": [RepeatCallGuardMiddleware(max_rounds=4, agent_label="milvus_agent")],
+            "middleware": [RepeatCallGuardMiddleware(max_rounds=4, agent_label="milvus_agent", stop_when_useful=True)],
             "mode": "isolated",
         },
         {
@@ -300,6 +300,7 @@ _WRITE_TODOS_SYSTEM_PROMPT = """## write_todos 工具
 简单任务（几步即可完成）直接执行，不要使用本工具（写待办会浪费时间和 token）。
 
 ## 使用要点
+  - 调用 write_todos 时必须携带 todos 参数（待办数组），缺失 todos 字段会被校验拒绝；参数 JSON 示例：{"todos": [{"status": "in_progress", "content": "第一步"}]}；
 - 开始某一步前先把它标记为 in_progress；完成一步后立即标记 completed，不要攒批；
 - write_todos 每轮只能调用一次，禁止并行多次调用；
 - 执行中可根据新信息修订清单，但不要改动已完成步骤。
@@ -317,6 +318,8 @@ _WRITE_TODOS_TOOL_DESCRIPTION = """使用该工具创建并管理当前任务的
 简单任务（少于 3 步）不要用本工具，直接执行。
 
 ## 使用方式
+  1. 调用时必须传入 todos 参数（必填），示例：
+     {"todos": [{"status": "in_progress", "content": "定位个例"}]}；
 1. 开始某一步前，先把它标记为 in_progress；
 2. 完成一步后立即标记 completed，并补充发现的新步骤；
 3. 可一次更新多条，但 write_todos 每轮只调用一次，禁止并行多次调用；
@@ -367,6 +370,10 @@ _PRODUCTION_SYSTEM_PROMPT = """你是山西省气象灾害个例智能问答系�
 6. 最终回答必须用中文直接给出用户要的结论（数量、灾种、地点、数值、过程实况等）；
    禁止在最终回答中输出思考过程、英文叙述、write_todos 计划 JSON 回显或"已完成"之类的确认语；
    最终消息只包含用户要看的结论正文，并在最后一条消息给出，不要在最后一条消息前结束。
+7. 委派目标只能是子 Agent：pg_agent / milvus_agent / object_agent / smart_case_match_agent；
+   工具（pg_find_cases / pg_count_cases / milvus_search_chunks / object_lookup_images）只能直接调用，禁止把工具名当作委派目标（deepagents 会拒绝）。
+8. case_id 必须从任务文本【强制白名单/个例白名单】中逐字符原样复制，禁止手写、缩写、改写；
+   若工具返回空结果，先检查 case_id 是否与白名单完全一致，再更换参数或委派 pg_agent 交叉核对，禁止用完全相同参数重复调用同一工具（守卫会拦截）。
 7. 跨轮指代（用户说「上面/刚才/上次/这几次/那次」）：用户指代的是上一轮会话中已经定位的个例。
    以任务文本【上一轮指代个例（强制白名单）】中的 case_ids 为唯一依据：
    - 只允许分析白名单内的个例，禁止按日期窗/灾种重新全库检索，禁止扩大到白名单之外；
@@ -396,6 +403,7 @@ def build_production_agent(
     from deepagents import create_deep_agent
     from langchain.agents.middleware import TodoListMiddleware
     from app.agents.harness.stream_model_middleware import StreamModelMiddleware
+    from app.agents.harness.cancellation import CancellationMiddleware
 
     # 模型分层：主 Agent 用更强的模型（意图识别/规划），子 Agent 用默认对话模型。
     # dashscope_supervisor_model 为空/不可用时回退到 dashscope_chat_model，保证可用。
@@ -426,7 +434,10 @@ def build_production_agent(
         middleware=[TodoListMiddleware(
             system_prompt=_WRITE_TODOS_SYSTEM_PROMPT,
             tool_description=_WRITE_TODOS_TOOL_DESCRIPTION,
-        ), StreamModelMiddleware()],
+        ), CancellationMiddleware(), StreamModelMiddleware(),
+        RepeatCallGuardMiddleware(
+            max_rounds=8, duplicate_threshold=2, agent_label="主Agent"
+        )],
         subagents=subagents,
         system_prompt=_PRODUCTION_SYSTEM_PROMPT,
         name="risk_supervisor_deep_agent",

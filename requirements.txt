@@ -24,3 +24,6 @@ PyJWT==2.10.1
 argon2-cffi==25.1.0
 
 # 账号登录 / 会话 / 记忆（设计文档 DEV-DOC/2026-11-16）
+
+# 消息导出 PDF（纯 Python 排版，内置中文 CID 字体；本地可走 Edge headless 增强）
+reportlab==4.2.2

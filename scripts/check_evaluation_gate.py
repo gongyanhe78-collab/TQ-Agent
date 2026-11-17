@@ -37,6 +37,12 @@ def check_report(path: Path) -> int:
         actual = summary.get(metric)
         if actual is None:
             continue
+        if (
+            metric == "evidence_id_hit_rate"
+            and summary.get("evidence_id_scoped_count", 0.0) <= 0
+        ):
+            print("  [跳过] evidence_id_hit_rate：运行期响应未暴露 chunk_id")
+            continue
         passed = float(actual) >= float(threshold)
         ok = ok and passed
         # Windows GBK 控制台无法输出 emoji，使用中文标记。

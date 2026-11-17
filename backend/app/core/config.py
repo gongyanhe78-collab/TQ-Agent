@@ -136,9 +136,12 @@ class Settings:
     auth_access_ttl_seconds: int
     auth_refresh_ttl_days: int
     auth_refresh_cookie_name: str
+    share_ttl_days: int
+    report_output_dir: Path
     auth_cookie_secure: bool
     auth_cookie_samesite: str
     redis_url: str
+    idempotency_ttl_seconds: int
     memory_flush_idle_seconds: int
     memory_flush_batch_size: int
     memory_token_budget: int
@@ -262,9 +265,12 @@ class Settings:
             auth_refresh_cookie_name=_env_value(
                 "AUTH_REFRESH_COOKIE_NAME", "risk_refresh_token"
             ),
+            share_ttl_days=_env_int("SHARE_TTL_DAYS", 7),
+            report_output_dir=Path(_env_value("REPORT_OUTPUT_DIR", str(PROJECT_ROOT / "var" / "reports"))),
             auth_cookie_secure=_env_bool("AUTH_COOKIE_SECURE", False),
             auth_cookie_samesite=_env_value("AUTH_COOKIE_SAMESITE", "lax"),
             redis_url=_env_value("REDIS_URL", "redis://localhost:6379/0"),
+            idempotency_ttl_seconds=_env_int("IDEMPOTENCY_TTL_SECONDS", 3600),
             memory_flush_idle_seconds=_env_int("MEMORY_FLUSH_IDLE_SECONDS", 300),
             memory_flush_batch_size=_env_int("MEMORY_FLUSH_BATCH_SIZE", 20),
             memory_token_budget=_env_int("MEMORY_TOKEN_BUDGET", 6000),

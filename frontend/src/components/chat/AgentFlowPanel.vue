@@ -44,6 +44,14 @@
               <span class="tag tag-plan">{{ runLabel(run) }}</span>
               <span class="run-desc">{{ todoText(run.todos) }}</span>
             </template>
+            <template v-else-if="run.type === 'agent' || !run.type">
+              <span class="tag tag-agent">{{ runLabel(run) }} {{ run.agent_id || run.agent }}</span>
+              <span class="run-desc">{{ agentDesc(run) }}</span>
+            </template>
+            <template v-else-if="run.type === 'generating'">
+              <span class="tag tag-generating">{{ runLabel(run) }}</span>
+              <span class="run-desc">{{ generatingDesc(run) }}</span>
+            </template>
           </li>
         </ul>
         <p v-if="running && execRuns.length" class="flow-running-line">
@@ -116,10 +124,12 @@ const toggleReply = (index) => {
   openReplyIndex.value = openReplyIndex.value === index ? -1 : index;
 };
 
-// 只展示 plan / delegate / tool 三类，忽略其它审计记录。
+// 展示 plan / delegate / tool / agent / generating 五类（历史数据 record_run 无 type 时按 agent 处理）。
 const execRuns = computed(() =>
-  (props.runs || []).filter((run) =>
-    ["plan", "delegate", "tool"].includes(run.type)
+  (props.runs || []).filter(
+    (run) =>
+      !run.type ||
+      ["plan", "delegate", "tool", "agent", "generating"].includes(run.type)
   )
 );
 
@@ -161,7 +171,38 @@ const runLabel = (run) => {
     return run.status === "completed" ? "已完成委派" : "正在委派";
   if (run.type === "tool")
     return run.status === "completed" ? "已调用" : "正在调用";
+  if (run.type === "generating")
+    return run.status === "completed" ? "已调用模型" : "正在调用模型";
+  if (run.type === "agent" || !run.type) {
+    const statusText = {
+      completed: "已完成子Agent",
+      insufficient: "子Agent证据不足",
+      failed: "子Agent执行失败",
+      budget_exceeded: "子Agent预算超限",
+      cancelled: "子Agent已取消",
+    };
+    return statusText[run.status] || "子Agent执行中";
+  }
   return run.status === "completed" ? "已规划" : "正在规划";
+};
+
+// agent 行描述：优先展示反思说明，其次展示耗时/模型与工具调用统计。
+const agentDesc = (run) => {
+  const parts = [];
+  if (run.reflection) parts.push(run.reflection);
+  const stats = [];
+  if (run.elapsed_ms != null) stats.push(`耗时${run.elapsed_ms}ms`);
+  if (run.model_calls != null) stats.push(`${run.model_calls}次模型`);
+  if (run.tool_calls != null) stats.push(`${run.tool_calls}次工具`);
+  if (stats.length) parts.push(stats.join("，"));
+  return parts.join(" ") || (run.status === "completed" ? "执行完成" : "执行中");
+};
+
+// generating 行描述：标明哪个执行主体正在调用模型。
+const generatingDesc = (run) => {
+  const agent = String(run.agent || "");
+  if (agent && agent !== "supervisor") return `生成 ${agent} 的回复`;
+  return "主 Agent 调用模型生成回答";
 };
 
 const argsText = (args) => {
@@ -335,6 +376,10 @@ const argsText = (args) => {
 
 .tag-agent {
   background: #f0a04c;
+}
+
+.tag-generating {
+  background: #d05a6e;
 }
 
 .run-desc {

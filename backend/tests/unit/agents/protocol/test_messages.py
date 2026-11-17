@@ -45,6 +45,21 @@ class TestResultMessage(unittest.TestCase):
         self.assertEqual(run["agent_id"], "pg_agent")
         self.assertEqual(run["status"], "insufficient")
 
+    def test_record_run_carries_agent_type(self) -> None:
+        """record_run 审计记录应带 type=agent，供前端执行流面板渲染子 Agent 行。"""
+        result = ResultMessage(
+            task_id="t-002",
+            agent_id="milvus_agent",
+            status=SubAgentStatus.COMPLETED,
+            reflection="已检索到站点级原文",
+            stats={"model_calls": 1, "tool_calls": 2, "elapsed_ms": 34},
+        )
+        run = result.record_run("step2", 34)
+        self.assertEqual(run["type"], "agent")
+        self.assertEqual(run["agent_id"], "milvus_agent")
+        self.assertEqual(run["reflection"], "已检索到站点级原文")
+        self.assertEqual(run["elapsed_ms"], 34)
+
 
 class TestAgentCard(unittest.TestCase):
     """AgentCard 能力描述与序列化。"""

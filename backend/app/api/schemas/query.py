@@ -120,3 +120,21 @@ class QueryRequest(BaseModel):
         examples=[None],
         description="会话编号；为空时后端自动创建新会话并在 done 事件回传。",
     )
+    idempotency_key: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=128,
+        description="可选幂等键；同一用户重复提交时直接返回首次结果。",
+    )
+    regenerate_from_message_id: int | None = Field(
+        default=None,
+        ge=1,
+        examples=[None],
+        description="重新生成：目标助手消息编号；后端找回原问题并排除旧回答。",
+    )
+    regeneration_instruction: str = Field(
+        default="",
+        max_length=500,
+        examples=[""],
+        description="重新生成附加指令（可选，仅约束本次生成）。",
+    )

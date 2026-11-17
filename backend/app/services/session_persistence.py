@@ -99,6 +99,7 @@ class SessionPersistence:
         trace_id: str | None = None,
         evidence: dict[str, Any] | None = None,
         metadata: dict[str, Any] | None = None,
+        status: str = "completed",
     ) -> bool:
         """把一条运行记录写入写缓冲；Redis 不可用时直接落 PG。"""
         record = {
@@ -108,6 +109,7 @@ class SessionPersistence:
             "question": str(question),
             "answer": str(answer),
             "trace_id": trace_id,
+            "status": str(status),
             "evidence": dict(evidence or {}),
             "metadata": dict(metadata or {}),
             "created_at": utc_now().isoformat(),
@@ -134,27 +136,78 @@ class SessionPersistence:
         返回：
             本次落库的记录条数；0 表示无 pending 或落库失败。
         """
+        return len(self._flush_records(user_id, session_id))
+
+    def flush_turn(self, user_id: str, session_id: str) -> dict[str, Any]:
+        """轮次结束立即落库并返回本轮 user/assistant 消息编号（供 SSE done 与版本元数据）。
+
+        参数说明：
+            user_id: 当前用户编号。
+            session_id: 会话编号。
+        返回：
+            形如 {user_message_id, assistant_message_id} 的字典；Redis 降级直写路径
+            会从 PG 尾部回读补回编号，任一环节失败返回空字典（不阻塞主链路）。
+        """
+        flushed = self._flush_records(user_id, session_id)
+        ids: dict[str, Any] = {}
+        for record in flushed:
+            if record.get("kind") != "message":
+                continue
+            role = str(record.get("role") or "")
+            message_id = record.get("message_id")
+            if role in ("user", "assistant") and message_id:
+                ids.setdefault(f"{role}_message_id", int(message_id))
+        if not ids and not self.redis.ping():
+            # Redis 降级直写路径：消息已直接写入 PG，从会话尾部回读补编号。
+            try:
+                for message in reversed(
+                    self.session_store_for(user_id).list_messages(session_id)
+                ):
+                    role = str(message.get("role") or "")
+                    message_id = message.get("message_id")
+                    if role in ("user", "assistant") and message_id:
+                        ids.setdefault(f"{role}_message_id", int(message_id))
+                    if len(ids) >= 2:
+                        break
+            except Exception as exc:  # noqa: BLE001 - 回读失败只记日志
+                LOGGER.warning("[session] flush_turn 回读消息编号失败: %s", exc)
+        return ids
+
+    def _flush_records(self, user_id: str, session_id: str) -> list[dict[str, Any]]:
+        """把会话写缓冲落 PG 并返回每条记录的落库结果（消息含 message_id）。"""
         lock = self._lock_for(session_id)
         with lock:
             key = _pending_key(session_id)
             records = self.redis.lrange_json(key)
             if not records:
-                return 0
+                return []
             store = self.session_store_for(user_id)
             try:
-                count = 0
+                flushed: list[dict[str, Any]] = []
                 for record in records[: self.flush_batch_size]:
                     if record.get("kind") == "message":
-                        self._flush_message(store, session_id, record)
+                        saved = self._flush_message(store, session_id, record)
+                        flushed.append(
+                            {
+                                "kind": "message",
+                                "role": str(record.get("role") or ""),
+                                "message_id": int(saved.get("message_id") or 0) or None,
+                            }
+                        )
                     elif record.get("kind") == "agent_run":
                         self._flush_run(store, session_id, record)
-                    count += 1
+                        flushed.append(
+                            {
+                                "kind": "agent_run",
+                                "run_id": str(record.get("run_id") or ""),
+                            }
+                        )
                 # 只清空已成功写入的条数对应的键内容：整键删除（全部成功场景）。
                 self.redis.delete(key)
-                return count
+                return flushed
             except Exception as exc:  # noqa: BLE001 - PG 抖动时保留 pending 稍后重试
                 LOGGER.warning("[session] flush 失败 session=%s: %s", session_id, exc)
-                return 0
+                return []
 
     def list_pending_messages(self, user_id: str, session_id: str) -> list[dict]:
         """返回尚未落 PG 的缓冲消息（供会话历史接口合并展示）。"""
@@ -246,9 +299,9 @@ class SessionPersistence:
             LOGGER.warning("[session] 直写运行记录失败: %s", exc)
             return False
 
-    def _flush_message(self, store: Any, session_id: str, record: dict) -> None:
-        """把一条缓冲消息写入 PG。"""
-        store.add_message(
+    def _flush_message(self, store: Any, session_id: str, record: dict) -> dict:
+        """把一条缓冲消息写入 PG，返回含 message_id 的落库记录。"""
+        return store.add_message(
             session_id,
             str(record.get("role") or ""),
             str(record.get("content") or ""),
@@ -263,14 +316,14 @@ class SessionPersistence:
             session_id=session_id,
             agent_type=str(record.get("agent_type") or "supervisor"),
             question=str(record.get("question") or ""),
-            status="completed",
+            status=str(record.get("status") or "completed"),
             trace_id=record.get("trace_id"),
             metadata=dict(record.get("metadata") or {}),
         )
         evidence = dict(record.get("evidence") or {})
         store.finish_agent_run(
             run_id=run_id,
-            status="completed",
+            status=str(record.get("status") or "completed"),
             answer=str(record.get("answer") or ""),
             evidence_cases=evidence.get("cases"),
             evidence_chunks=evidence.get("chunks"),

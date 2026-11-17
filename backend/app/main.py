@@ -14,11 +14,19 @@ from fastapi.staticfiles import StaticFiles
 
 from app.api.routes.auth import router as auth_router
 from app.api.routes.query import router as query_router
-from app.api.routes.sessions import router as sessions_router
+from app.api.routes.sessions import (
+    share_router,
+    reports_router,
+    router as sessions_router,
+)
 from app.api.routes.memories import router as memories_router
 from app.agents.smart_case_match.router import router as smart_case_match_router
 from app.core.config import Settings
 from app.core.langfuse import get_langfuse, set_request_id
+from app.observability.context import set_request_context
+from app.observability.logging import configure_logging
+from app.observability.metrics import render_metrics
+from app.observability.middleware import metrics_middleware
 from app.services.container import build_container
 
 
@@ -29,23 +37,37 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         settings: 可选配置覆盖；为空时从 .env 与环境变量读取。
     """
     resolved = settings or Settings.from_env()
+    configure_logging(resolved)
     # 进程启动即初始化 Langfuse 客户端（未配置 key 时为 None，埋点自动禁用）。
     get_langfuse(resolved)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         """进程启动时构造服务容器，关闭时释放进程级资源。"""
-        app.state.container = build_container(resolved)
+        container = build_container(resolved)
+        app.state.container = container
         yield
+        # P5：取消尚未完成的会话反馈归一化后台任务。
+        tasks_for = getattr(container, "feedback_tasks_for", None)
+        if tasks_for is not None:
+            service = tasks_for("anonymous")
+            if service is not None:
+                try:
+                    service.close()
+                except Exception:  # noqa: BLE001 - 关闭失败不影响进程退出
+                    pass
 
     app = FastAPI(
         title="山西省气象灾害个例智能问答 API",
         version="0.1.0",
         lifespan=lifespan,
     )
+    app.middleware("http")(metrics_middleware)
     app.include_router(auth_router)
     app.include_router(query_router)
     app.include_router(sessions_router)
+    app.include_router(share_router)
+    app.include_router(reports_router)
     app.include_router(smart_case_match_router)
     app.include_router(memories_router)
 
@@ -65,6 +87,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         request_id = request.headers.get("x-request-id") or uuid.uuid4().hex
         request.state.request_id = request_id
         set_request_id(request_id)
+        set_request_context(request_id=request_id, trace_id=request_id)
         response = await call_next(request)
         response.headers["X-Request-Id"] = request_id
         return response
@@ -80,6 +103,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "object_endpoint": resolved.object_endpoint,
             "langfuse_enabled": resolved.langfuse_enabled,
         }
+
+    @app.get("/metrics", tags=["system"], include_in_schema=False)
+    def metrics() -> Response:
+        """输出 Prometheus exposition 文本。"""
+        return Response(
+            content=render_metrics(),
+            media_type="text/plain; version=0.0.4",
+        )
 
     # 前端静态托管：frontend/dist 存在时挂载资源并做 SPA fallback，
     # 使单进程 uvicorn 同时服务页面与 API；dist 不存在时跳过（纯 API 模式）。

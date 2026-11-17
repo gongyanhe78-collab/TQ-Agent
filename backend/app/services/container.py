@@ -45,6 +45,7 @@ class ServiceContainer:
     object_agent: Any
     deep_agent: Any | None = None
     general_agent: Any | None = None
+    idempotency_registry: Any | None = None
     engine: Any | None = None
     redis_client: Any | None = None
     auth_service: Any | None = None
@@ -52,6 +53,7 @@ class ServiceContainer:
     session_persistence: Any | None = None
     memory_service_for: Any | None = None
     conversation_memory_for: Any | None = None
+    feedback_tasks_for: Any | None = None
 
 
 def build_container(settings: Settings | None = None) -> ServiceContainer:
@@ -107,6 +109,12 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
     from app.storage.redis.client import RedisClient
     engine = create_db_engine(resolved)
     redis_client = RedisClient(resolved.redis_url, enabled=True)
+    from app.services.query.idempotency import QueryIdempotencyRegistry
+    idempotency_registry = QueryIdempotencyRegistry(
+        redis_client,
+        ttl_seconds=resolved.idempotency_ttl_seconds,
+        prefix="risk",
+    )
     session_store_for = lambda user_id: SqlAlchemySessionStore(engine, str(user_id))
     session_persistence = SessionPersistence(
         session_store_for,
@@ -152,6 +160,17 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
         ),
     )
 
+    # ---- P5 会话反馈引导：异步归一化"需要改进"反馈为低权限回答要求。 ----
+    feedback_tasks_for = None
+    if resolved.dashscope_api_key:
+        from app.services.feedback.tasks import FeedbackTaskService
+        # 反馈任务服务是进程级单例：后台任务统一托管，关闭时统一取消。
+        feedback_tasks = FeedbackTaskService(
+            store_for=session_store_for,
+            llm_client=chat,
+        )
+        feedback_tasks_for = lambda uid: feedback_tasks
+
     # Supervisor 主 Agent（运行期入口）。
     from app.agents.supervisor import AgentBudget, SupervisorAgent
     supervisor = SupervisorAgent(
@@ -168,6 +187,7 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
         conversation_memory=conversation_memory_for,
         memory_service=memory_service_for,
         general_agent=general_agent,
+        idempotency_registry=idempotency_registry,
     )
     return ServiceContainer(
         settings=resolved,
@@ -180,6 +200,7 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
         object_agent=object_agent,
         deep_agent=deep_agent,
         general_agent=general_agent,
+        idempotency_registry=idempotency_registry,
         engine=engine,
         redis_client=redis_client,
         auth_service=auth_service,
@@ -187,4 +208,5 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
         session_persistence=session_persistence,
         memory_service_for=memory_service_for,
         conversation_memory_for=conversation_memory_for,
+        feedback_tasks_for=feedback_tasks_for,
     )

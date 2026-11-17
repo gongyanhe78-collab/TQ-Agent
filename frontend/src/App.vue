@@ -32,9 +32,13 @@
         @memories="memoryDialogVisible = true"
       />
       <ChatPanel
-        :messages="messages"
+        :messages="displayMessages"
         :loading="queryLoading"
+        :session-id="activeSessionId"
         @query="handleQuery"
+        @stop="handleStop"
+        @regenerate="handleRegenerate"
+        @select-version="handleSelectVersion"
       />
     </el-main>
     <MemoryManager :visible="memoryDialogVisible" @close="memoryDialogVisible = false" />
@@ -42,7 +46,7 @@
 </template>
 
 <script setup>
-import { onMounted, ref } from "vue";
+import { computed, onMounted, reactive, ref } from "vue";
 import { ElMessage } from "element-plus";
 import ChatPanel from "./components/ChatPanel.vue";
 import SessionList from "./components/SessionList.vue";
@@ -50,6 +54,7 @@ import LoginScreen from "./components/auth/LoginScreen.vue";
 import UserMenu from "./components/auth/UserMenu.vue";
 import MemoryManager from "./components/MemoryManager.vue";
 import { useAuthSession } from "./components/auth/useAuthSession";
+import { buildDisplayedMessages, resolveVersionGroup } from "./messageVersions";
 import {
   deleteSession,
   fetchSessionMessages,
@@ -72,6 +77,12 @@ const {
 } = useAuthSession();
 
 const messages = ref([]);
+// 每个回答组只记录当前查看下标，数据库中的各版本仍完整保留。
+const selectedVersionByGroup = reactive({});
+// 同组回答折叠为单个展示槽，默认展示最新版本（切换时由 handleSelectVersion 更新）。
+const displayMessages = computed(() =>
+  buildDisplayedMessages(messages.value, selectedVersionByGroup)
+);
 const queryLoading = ref(false);
 const sessions = ref([]);
 const activeSessionId = ref("");
@@ -79,6 +90,8 @@ const sessionLoading = ref(false);
 const sidebarCollapsed = ref(false);
 const memoryDialogVisible = ref(false);
 let activeStreamController = null;
+// 用户是否主动点击了"停止"：用于区分正常中断与请求失败，避免误报"回答生成失败"。
+let userStopped = false;
 
 onMounted(async () => {
   const ok = await restore();
@@ -149,6 +162,16 @@ const mapStoredMessage = (message, index = 0) => {
   if (metadata.web_search) mapped.web_search = true;
   if (metadata.citations?.length) mapped.citations = metadata.citations;
   if (metadata.images?.length) mapped.images = metadata.images;
+  // 消息级操作与版本组字段：message_id 来自 PG，feedback 由列表接口按客户端回填。
+  mapped.message_id = message.message_id ?? null;
+  mapped.feedback = message.feedback || "none";
+  mapped.feedback_reason = message.feedback_reason || "";
+  mapped.reports = metadata.reports || [];
+  mapped.version_group_id = metadata.version_group_id || "";
+  mapped.version = metadata.version || 1;
+  mapped.regenerated_from_message_id = metadata.regenerated_from_message_id || null;
+  mapped.regeneration_instruction = metadata.regeneration_instruction || "";
+  mapped.source_user_message_id = metadata.source_user_message_id || null;
   if (metadata.matched_cases?.length) {
     mapped.agent_type = "smart_case_match";
     mapped.agent_result = {
@@ -166,6 +189,8 @@ const loadSessionMessages = async (sessionId) => {
     messages.value = (data.messages || []).map((msg, index) =>
       mapStoredMessage(msg, index)
     );
+    // 重新进入会话时默认展示每组最新版本。
+    for (const key of Object.keys(selectedVersionByGroup)) delete selectedVersionByGroup[key];
   } catch (error) {
     messages.value = [];
     ElMessage.error(`加载历史消息失败：${getApiErrorMessage(error)}`);
@@ -211,11 +236,33 @@ const pushLocalMessage = (role, content) => {
     content,
     status: role === "assistant" ? "streaming" : "completed",
     progress: role === "assistant" ? { stage: "understanding", message: "正在理解问题" } : null,
+    message_id: null,
+    feedback: "none",
+    feedback_reason: "",
+    reports: [],
+    version_group_id: "",
+    version: 1,
+    regenerated_from_message_id: null,
+    regeneration_instruction: "",
+    source_user_message_id: null,
   };
   messages.value.push(message);
   // 关键：push 后必须从响应式数组取回元素（返回的是 reactive proxy），
   // 后续 content 增量赋值才能触发 Vue 模板更新；直接返回原始对象不会响应式。
   return messages.value[messages.value.length - 1];
+};
+
+// 合并实时执行事件与最终 agent_runs：实时事件（含 event_id/type 的 plan/delegate/tool）
+// 与 record_run 审计记录（run_id/type=agent）按稳定键去重合并。
+// 此前 applyMetadata 用最终 agent_runs 整体覆盖，会把实时执行明细冲掉，
+// 导致执行流面板只剩 0 条记录；合并后两者并存且最终记录优先覆盖同键项。
+const runKey = (run) =>
+  run.event_id || run.run_id || `${run.type}:${run.agent}:${run.tool}`;
+const mergeAgentRuns = (existing = [], incoming = []) => {
+  const map = new Map();
+  for (const run of existing) map.set(runKey(run), run);
+  for (const run of incoming) map.set(runKey(run), run);
+  return [...map.values()];
 };
 
 // 把 rebuild 的 SSE retrieval 事件映射到前端消息字段。
@@ -230,9 +277,27 @@ const applyMetadata = (assistantMessage, payload) => {
   }
   if (payload.images?.length) assistantMessage.images = payload.images;
   if (payload.citations?.length) assistantMessage.citations = payload.citations;
-  if (payload.agent_runs?.length) assistantMessage.agent_runs = payload.agent_runs;
+  if (payload.agent_runs?.length) {
+    assistantMessage.agent_runs = mergeAgentRuns(
+      assistantMessage.agent_runs,
+      payload.agent_runs
+    );
+  }
   if (payload.web_search) assistantMessage.web_search = true;
   if (payload.delegation_replies?.length) assistantMessage.delegation_replies = payload.delegation_replies;
+  // P3：后端在 retrieval 阶段即可回传消息编号与版本信息，提前启用消息操作。
+  if (payload.message_id) assistantMessage.message_id = payload.message_id;
+  if (payload.version_group_id) assistantMessage.version_group_id = payload.version_group_id;
+  if (payload.version) assistantMessage.version = payload.version;
+  if (payload.regenerated_from_message_id) {
+    assistantMessage.regenerated_from_message_id = payload.regenerated_from_message_id;
+  }
+  if (payload.regeneration_instruction != null) {
+    assistantMessage.regeneration_instruction = payload.regeneration_instruction;
+  }
+  if (payload.source_user_message_id) {
+    assistantMessage.source_user_message_id = payload.source_user_message_id;
+  }
   assistantMessage.status = "running";
   // 检索完成进入生成阶段：清掉 agent 阶段详情，避免与回答流混淆。
   assistantMessage.progress = { stage: "streaming", message: "正在整理回答" };
@@ -256,6 +321,12 @@ const describeAgentEvent = (event) => {
   return `正在执行 ${type || "任务"}`;
 };
 
+// 用户点击"停止"：置主动停止标志并中断当前 SSE 流，保留已生成内容。
+const handleStop = () => {
+  userStopped = true;
+  abortActiveStream();
+};
+
 const abortActiveStream = () => {
   if (!activeStreamController) return;
   activeStreamController.abort();
@@ -273,12 +344,12 @@ const handleStreamFailure = (assistantMessage, error) => {
     (assistantMessage.content || "") + `\n\n**回答生成失败**：${getApiErrorMessage(error)}`;
 };
 
-const streamAssistantAnswer = async (question, assistantMessage) => {
+const streamAssistantAnswer = async (question, assistantMessage, extraPayload = {}) => {
   const controller = new AbortController();
   activeStreamController = controller;
   try {
     await streamQuery(
-      { question, top_k: 10, filters: null, session_id: activeSessionId.value || undefined },
+      { question, top_k: 10, filters: null, session_id: activeSessionId.value || undefined, ...extraPayload },
       {
         onStart: () => {
           // B1：首帧 start 回执，确保页面立即处于“正在理解问题”状态。
@@ -317,6 +388,22 @@ const streamAssistantAnswer = async (question, assistantMessage) => {
         onDone: (payload) => {
           assistantMessage.status = "completed";
           assistantMessage.progress = null;
+          // 兜底：若 done 事件携带最终 answer（后端润色后的权威正文）则覆盖流式草稿，
+          // 避免思考过程残留在页面；当前 done 不含 answer，仅作防御性兜底。
+          if (payload?.answer) assistantMessage.content = payload.answer;
+          // P3：done 回传消息编号与版本信息，供消息操作与版本折叠使用。
+          if (payload?.message_id) assistantMessage.message_id = payload.message_id;
+          if (payload?.version_group_id) assistantMessage.version_group_id = payload.version_group_id;
+          if (payload?.version) assistantMessage.version = payload.version;
+          if (payload?.regenerated_from_message_id != null) {
+            assistantMessage.regenerated_from_message_id = payload.regenerated_from_message_id;
+          }
+          if (payload?.regeneration_instruction != null) {
+            assistantMessage.regeneration_instruction = payload.regeneration_instruction;
+          }
+          if (payload?.source_user_message_id != null) {
+            assistantMessage.source_user_message_id = payload.source_user_message_id;
+          }
           // P2：done 事件回传 session_id，记住当前会话并刷新列表。
           if (payload?.session_id && payload.session_id !== activeSessionId.value) {
             activeSessionId.value = payload.session_id;
@@ -327,7 +414,18 @@ const streamAssistantAnswer = async (question, assistantMessage) => {
       { signal: controller.signal }
     );
   } catch (error) {
-    handleStreamFailure(assistantMessage, error);
+    if (userStopped || error?.name === "AbortError") {
+      // 主动停止：保留已生成的半段回答并标记 stopped，不当作失败处理。
+      assistantMessage.status = "stopped";
+      assistantMessage.progress = null;
+      if (!(assistantMessage.content || "").trim()) {
+        assistantMessage.content = "已停止生成。";
+      } else {
+        assistantMessage.content += "\n\n（已停止生成）";
+      }
+    } else {
+      handleStreamFailure(assistantMessage, error);
+    }
   } finally {
     if (activeStreamController === controller) activeStreamController = null;
     queryLoading.value = false;
@@ -338,10 +436,44 @@ const streamAssistantAnswer = async (question, assistantMessage) => {
 const handleQuery = async (question) => {
   const text = String(question || "").trim();
   if (!text || queryLoading.value) return;
+  userStopped = false;
   pushLocalMessage("user", text);
   const assistantMessage = pushLocalMessage("assistant", "");
   queryLoading.value = true;
   await streamAssistantAnswer(text, assistantMessage);
+};
+
+// 按"需要改进"原因或直接按钮重新生成：同组版本号 +1，后端按消息 ID 找回原问题。
+const handleRegenerate = async (request) => {
+  const message = request?.message || request;
+  const instruction = String(request?.instruction || "").trim();
+  if (queryLoading.value || !message?.message_id || !activeSessionId.value) return;
+  const assistantMessage = pushLocalMessage("assistant", "");
+  assistantMessage.regenerated_from_message_id = message.message_id;
+  assistantMessage.version_group_id =
+    message.version_group_id ||
+    resolveVersionGroup(
+      message,
+      new Map(
+        messages.value
+          .filter((item) => item.message_id)
+          .map((item) => [item.message_id, item])
+      )
+    );
+  assistantMessage.version =
+    Number(message.version_navigation?.total || message.version || 1) + 1;
+  // 新版本生成时回到该组最新答案；用户之后仍可通过 1 / N 导航查看旧版本。
+  delete selectedVersionByGroup[assistantMessage.version_group_id];
+  await streamAssistantAnswer("重新生成原回答", assistantMessage, {
+    regenerate_from_message_id: message.message_id,
+    regeneration_instruction: instruction,
+  });
+};
+
+// 切换某回答组当前查看的版本下标（1 / N 导航）。
+const handleSelectVersion = ({ groupId, index }) => {
+  if (!groupId || !Number.isInteger(index)) return;
+  selectedVersionByGroup[groupId] = index;
 };
 
 defineExpose({ abortActiveStream });

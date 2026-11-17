@@ -165,6 +165,21 @@ class TestLlmGeneratingEvents(unittest.TestCase):
         handler.on_llm_end(object(), run_id="ghost")
         self.assertEqual(handler.events, [])
 
+    def test_emit_llm_event_pushes_running_then_completed(self) -> None:
+        """主 Agent 合成阶段手动补发的 generating 事件：running→completed 同 id。"""
+        from app.agents.supervisor.agent import _emit_llm_event
+        emitted: list[dict] = []
+        _emit_llm_event(emitted.append, "loop-llm-synthesize", status="running")
+        _emit_llm_event(emitted.append, "loop-llm-synthesize", status="completed")
+        _emit_llm_event(None, "llm-2", status="running")
+        self.assertEqual(len(emitted), 2)
+        self.assertEqual(emitted[0]["event_id"], "loop-llm-synthesize")
+        self.assertEqual(emitted[0]["type"], "generating")
+        self.assertEqual(emitted[0]["tool"], "llm")
+        self.assertEqual(emitted[0]["agent"], "supervisor")
+        self.assertEqual(emitted[0]["status"], "running")
+        self.assertEqual(emitted[1]["status"], "completed")
+
 
 class TestStreamAnswerEvents(unittest.TestCase):
     """stream_answer：agent_event 先于 retrieval/delta/done，且透传 worker 异常。"""

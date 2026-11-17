@@ -105,11 +105,69 @@ class TestPendingAndFlush(PersistenceTestCase):
         self.assertEqual(run["evidence"]["cases"][0]["case_id"], "c1")
         self.assertEqual(run["metadata"]["route"], "deep")
 
+    def test_cancelled_run_persists_partial_status(self) -> None:
+        """取消运行必须落 cancelled 状态并保留 partial 元数据。"""
+        self.persistence.pending_agent_run(
+            user_id=self.user_id,
+            session_id=self.session_id,
+            run_id="run-cancelled",
+            agent_type="supervisor",
+            question="问题",
+            answer="已生成的部分回答",
+            status="cancelled",
+            metadata={"partial": True, "termination_reason": "cancelled_by_client"},
+        )
+        self.assertEqual(self.persistence.flush(self.user_id, self.session_id), 1)
+        run = self.store_for(self.user_id).get_agent_run(
+            self.session_id, "run-cancelled"
+        )
+        self.assertIsNotNone(run)
+        self.assertEqual(run["status"], "cancelled")
+        self.assertTrue(run["metadata"]["partial"])
+
     def test_clear_pending(self) -> None:
         """clear_pending 清空写缓冲（删除会话前调用）。"""
         self.persistence.pending_message(self.user_id, self.session_id, "user", "问题")
         self.assertTrue(self.persistence.clear_pending(self.user_id, self.session_id))
         self.assertEqual(self.persistence.list_pending_messages(self.user_id, self.session_id), [])
+
+
+class TestFlushTurn(PersistenceTestCase):
+    """轮次结束立即落库并回传本轮消息编号。"""
+
+    def test_flush_turn_returns_message_ids(self) -> None:
+        """flush_turn 落库后返回 user/assistant 的 PG message_id，且缓冲清空。"""
+        self.persistence.pending_message(self.user_id, self.session_id, "user", "问题")
+        self.persistence.pending_message(
+            self.user_id, self.session_id, "assistant", "回答", {"route": "fast"}
+        )
+        self.persistence.pending_agent_run(
+            user_id=self.user_id,
+            session_id=self.session_id,
+            run_id="run-turn",
+            agent_type="supervisor",
+            question="问题",
+            answer="回答",
+        )
+        ids = self.persistence.flush_turn(self.user_id, self.session_id)
+        self.assertIsNotNone(ids.get("user_message_id"))
+        self.assertIsNotNone(ids.get("assistant_message_id"))
+        self.assertLess(int(ids["user_message_id"]), int(ids["assistant_message_id"]))
+        # 缓冲已清空，第二次 flush_turn 返回空字典且不重复写消息。
+        self.assertEqual(self.persistence.flush_turn(self.user_id, self.session_id), {})
+        messages = self.store_for(self.user_id).list_messages(self.session_id)
+        self.assertEqual(len(messages), 2)
+
+    def test_flush_turn_redis_down_reads_pg_tail(self) -> None:
+        """Redis 降级直写：flush_turn 从 PG 尾部回读消息编号。"""
+        broken = RedisClient("redis://broken", client=_BrokenRedis())
+        persistence = SessionPersistence(self.store_for, broken, flush_idle_seconds=0)
+        persistence.pending_message(self.user_id, self.session_id, "user", "问题")
+        persistence.pending_message(self.user_id, self.session_id, "assistant", "回答")
+        ids = persistence.flush_turn(self.user_id, self.session_id)
+        self.assertIsNotNone(ids.get("user_message_id"))
+        self.assertIsNotNone(ids.get("assistant_message_id"))
+        self.assertLess(int(ids["user_message_id"]), int(ids["assistant_message_id"]))
 
 
 class TestDegradedFallback(PersistenceTestCase):

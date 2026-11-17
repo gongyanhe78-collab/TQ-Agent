@@ -290,6 +290,28 @@ class TestDeepHelpers(unittest.TestCase):
         self.assertIn("c1,c2", text)
         self.assertIn("暴雨 3次", text)
 
+    def test_compose_deep_task_lists_many_cases_with_note(self) -> None:
+        """超过展示上限的预检个例应给出“另有 N 个未列出”提示，避免主 Agent 漏看。"""
+        from app.agents.supervisor.state import AgentState
+        from app.services.query.models import CaseEvidence
+        from app.services.query.qa_evidence import MAX_CASES_IN_CONTEXT
+        cases = [
+            CaseEvidence(
+                case_id=f"c-{index}",
+                case_code=f"2025-0{index}-01",
+                title=f"灾害过程{index}",
+                start_date=None,
+                end_date=None,
+            )
+            for index in range(1, 20)
+        ]
+        state = AgentState(question="q", slots={}, cases=cases)
+        text = _compose_deep_task("山西发生了多少次灾害", state)
+        hidden = len(cases) - MAX_CASES_IN_CONTEXT
+        self.assertIn(f"另有 {hidden} 个未列出，共 {len(cases)} 个", text)
+        # 白名单仍携带全部 case_ids，主 Agent 可按 id 取详情。
+        self.assertIn("c-19", text)
+
     def test_compose_deep_task_includes_comparison_hint(self) -> None:
         """多目标问题的任务文本应包含第二目标时间窗提示。"""
         from app.agents.supervisor.state import AgentState
@@ -958,6 +980,45 @@ class TestDeepRunPath(unittest.TestCase):
         # _FakeQa 的 response["images"] 固定为空，改为断言真正传给合成器的证据包
         # （_qa.last_result.images）已被收窄到白名单 c1。
         self.assertEqual({i.case_id for i in _qa.last_result.images}, {"c1"})
+    def test_deep_synthesize_weak_answer_falls_back_to_synthesize(self) -> None:
+        """P1-2：主 Agent 最后回答过短且无任何证据引用时，回退证据约束合成。"""
+        deep_agent = MagicMock()
+        # "已完成" 短且无数字/引用标记/标题，属于敷衍回答，不应直接透传。
+        deep_agent.invoke.return_value = {"messages": [AIMessage(content="已完成")]}
+        supervisor, qa = _build_supervisor(deep_agent=deep_agent, pg_result=self._pg_result())
+        tracker = BudgetTracker(_budget())
+        slots = dict(self._count_slots())
+        slots["route"] = "hybrid"
+
+        response = supervisor._run_deep_agent(
+            "2025年7月山西暴雨实况", None, 10, slots, None, tracker,
+        )
+
+        self.assertFalse(response["llm_used"])
+        self.assertEqual(response["answer"], "确定性合成答案")
+        self.assertIn("过短", response["warnings"][0])
+        self.assertIsNotNone(qa.last_result)
+
+    def test_deep_synthesize_weak_answer_kept_for_similar_cases(self) -> None:
+        """P1-2：相似个例路由跳过过弱兜底（B-1），短回答仍保留。"""
+        deep_agent = MagicMock()
+        deep_agent.invoke.return_value = {
+            "messages": [AIMessage(content="参考历史相似个例，注意防范强降水引发的地质灾害")],
+        }
+        supervisor, qa = _build_supervisor(deep_agent=deep_agent, pg_result=self._pg_result())
+        tracker = BudgetTracker(_budget())
+        slots = self._similar_slots()
+
+        response = supervisor._run_deep_agent(
+            "当前暴雨过程与历史相似个例对比", None, 10, slots, None, tracker,
+        )
+
+        # 短回答（无数字）在 similar_cases 路由下仍走 synthesize_with_answer 保留。
+        self.assertTrue(response["llm_used"])
+        self.assertIn("参考历史相似个例", response["answer"])
+        self.assertIsNotNone(qa.last_result)
+
+
 if __name__ == "__main__":
     unittest.main()
 class TestLlmIntentClassifier(unittest.TestCase):

@@ -120,6 +120,7 @@ class BudgetTracker:
     model_calls: int = 0
     tool_calls: int = 0
     steps: int = 0
+    cancel_event: Any | None = None
 
     def elapsed_seconds(self) -> float:
         """返回请求已执行秒数。"""
@@ -127,6 +128,8 @@ class BudgetTracker:
 
     def check(self) -> None:
         """在每步开始前校验预算；超限抛出 BudgetTermination。"""
+        if self.cancel_event is not None and self.cancel_event.is_set():
+            raise BudgetTermination(TerminationReason.CANCELLED_BY_CLIENT)
         if self.elapsed_seconds() > self.budget.max_seconds:
             raise BudgetTermination(TerminationReason.TIMEOUT)
         if self.steps >= self.budget.max_steps:

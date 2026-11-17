@@ -51,6 +51,14 @@
         :running="isProcessingMessage(message)"
       />
 
+      <AssistantMessageActions
+        v-if="showMessageActions(message, sessionId)"
+        :session-id="sessionId"
+        :message="message"
+        @regenerate="emit('regenerate', $event)"
+        @select-version="emit('select-version', $event)"
+      />
+
       <div v-if="message.role === 'assistant' && message.visuals?.length" class="answer-visuals">
         <section
           v-for="visual in message.visuals"
@@ -98,12 +106,14 @@
 import SmartCaseResult from "../SmartCaseResult.vue";
 import AgentFlowPanel from "./AgentFlowPanel.vue";
 import ProcessingStatus from "../ProcessingStatus.vue";
+import AssistantMessageActions from "../AssistantMessageActions.vue";
 import "../../styles/answer-content.css";
 import {
   barPercent,
   isProcessingMessage,
   renderMarkdown,
   resolveMarkdownImage,
+  showMessageActions,
   showTextContent,
 } from "./chatRendering";
 
@@ -112,9 +122,13 @@ defineProps({
     type: Array,
     default: () => [],
   },
+  sessionId: {
+    type: String,
+    default: "",
+  },
 });
 
-const emit = defineEmits(["preview-image"]);
+const emit = defineEmits(["preview-image", "regenerate", "select-version"]);
 
 const openMarkdownImage = (event, message) => {
   const image = resolveMarkdownImage(event, message);

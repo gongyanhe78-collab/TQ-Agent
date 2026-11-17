@@ -36,7 +36,7 @@
       />
     </div>
 
-    <ChatComposer ref="composerRef" :loading="loading" @submit="emit('query', $event)" />
+    <ChatComposer ref="composerRef" :loading="loading" @submit="emit('query', $event)" @stop="emit('stop')" />
 
     <EvidencePreview v-model:open="imagePreviewOpen" :image="imagePreview" />
   </section>
@@ -63,7 +63,7 @@ const props = defineProps({
   },
 });
 
-const emit = defineEmits(["query", "regenerate", "select-version"]);
+const emit = defineEmits(["query", "regenerate", "select-version", "stop"]);
 
 // 顶栏右侧显示当天日期，并按时段切换天气 emoji。
 const todayLabel = computed(() => {

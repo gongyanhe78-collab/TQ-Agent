@@ -63,7 +63,22 @@ def write_markdown(report: EvaluationReport, path: Path) -> None:
         "| --- | --- |",
     ]
     for key, value in report.summary.items():
-        lines.append(f"| {key} | {value} |")
+        if (
+            key == "evidence_id_hit_rate"
+            and report.summary.get("evidence_id_scoped_count", 0) <= 0
+        ):
+            lines.append(f"| {key} | N/A（运行期响应未暴露 chunk_id） |")
+        elif key == "evidence_id_scoped_count":
+            lines.append(f"| {key} | {value} |")
+        else:
+            lines.append(f"| {key} | {value} |")
+    if report.summary.get("evidence_id_scoped_count", 0) <= 0:
+        lines.extend([
+            "",
+            "> 说明：当前 Supervisor 运行期响应未返回 chunk_id，"
+            "`evidence_id_hit_rate` 无可评估样本；chunk 检索质量继续由"
+            "`backend/evals/retrieval_golden_100.json` 的离线检索指标评估。",
+        ])
     lines.append("")
     lines.append("## 失败样例")
     lines.append("")
