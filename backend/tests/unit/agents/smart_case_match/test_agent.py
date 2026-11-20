@@ -13,7 +13,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
-from app.agents.smart_case_match.schemas import SmartCaseMatchRequest
+from app.agents.smart_case_match.schemas import SmartCaseMatchRequest, SmartCaseMatchResponse
+from app.agents.smart_case_match.workflow import progress
 
 from .fakes import build_agent_with_fakes, default_chat_handlers
 from .fixtures import build_cases, build_chunks, build_images
@@ -281,3 +282,138 @@ class TestAgentPhrasings(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class _FakeRedis:
+    """内存版缓存客户端：记录 get/set 调用，支持预置缓存值。"""
+
+    def __init__(self, preset: dict | None = None):
+        self.store: dict[str, dict] = dict(preset or {})
+        self.get_calls: list[str] = []
+        self.set_calls: list[tuple[str, dict, int | None]] = []
+
+    def get_json(self, key: str):
+        self.get_calls.append(key)
+        return self.store.get(key)
+
+    def set_json(self, key: str, value, ttl_seconds: int | None = None):
+        self.set_calls.append((key, value, ttl_seconds))
+        self.store[key] = value
+        return True
+
+
+class TestResultCache(unittest.TestCase):
+    """结果缓存：命中跳过全管线、写缓存只对 completed 非空结果、剥离过期图片 URL。"""
+
+    def test_cache_key_differs_when_semantic_differs(self) -> None:
+        """同一结构化条件、不同描述 → 不同缓存键，避免错误命中。"""
+        agent = _agent()
+        request_a = _request(
+            disaster_types=["暴雨"], affected_areas=["晋南"], raw_query="晋南暴雨过程像哪次？"
+        )
+        request_b = _request(
+            disaster_types=["暴雨"], affected_areas=["晋南"], raw_query="晋南这次过程持续多久？"
+        )
+        self.assertNotEqual(agent._cache_key(request_a), agent._cache_key(request_b))
+        # 相同描述 → 相同缓存键（可命中）。
+        self.assertEqual(agent._cache_key(request_a), agent._cache_key(request_a))
+
+    def test_cache_hit_skips_graph_and_strips_image_urls(self) -> None:
+        """命中缓存：不再跑图，matched_cases 的预签名 URL 被剥离并追加提示。"""
+        cached_dump = {
+            "run_id": "cached-run",
+            "status": "completed",
+            "query_summary": {"process_name": "晋南暴雨"},
+            "matched_cases": [{
+                "case_id": "c01",
+                "rank": 1,
+                "title": "历史个例",
+                "date_range": "2025-07",
+                "disaster_types": ["暴雨"],
+                "affected_areas": ["晋南"],
+                "retrieval_score": 0.9,
+                "evidence_images": [{"image_id": "img-1", "url": "http://presigned/expired"}],
+                "supplemental_images": [{"image_id": "img-2", "url": "http://presigned/expired"}],
+            }],
+            "forecast_summary": {"similarity_assessment": "相似"},
+            "forecast_tips": [],
+            "warnings": [],
+        }
+        fake = _FakeRedis(preset={"smart_case_match:v1:test": cached_dump})
+        agent = _agent(redis_client=fake)
+        # 预置同一个 key，确保命中（key 本身由内部逻辑生成，这里直接写入假 store）。
+        key = agent._cache_key(_request(
+            disaster_types=["暴雨"], affected_areas=["晋南"], raw_query="晋南暴雨过程像哪次？"
+        ))
+        fake.store[key] = cached_dump
+        resp = agent.run(_request(
+            disaster_types=["暴雨"], affected_areas=["晋南"], raw_query="晋南暴雨过程像哪次？"
+        ))
+        self.assertEqual(resp.run_id, "cached-run")
+        self.assertIn("缓存结果", "".join(resp.warnings))
+        # 图未被调用：matched_cases 里的图片 URL 已剥离。
+        images = resp.matched_cases[0]["evidence_images"]
+        self.assertEqual(images[0]["url"], "")
+        self.assertEqual(resp.matched_cases[0]["supplemental_images"][0]["url"], "")
+
+    def test_cache_write_only_for_completed_non_empty(self) -> None:
+        """降级/空结果不写缓存，避免缓存失败响应。"""
+        fake = _FakeRedis()
+        agent = _agent(redis_client=fake)
+        # 直接构造降级响应调用 _set_cached。
+        degraded = SmartCaseMatchResponse(
+            run_id="r", status="degraded", query_summary={}, matched_cases=[], warnings=[]
+        )
+        agent._set_cached("k", degraded)
+        self.assertEqual(fake.set_calls, [])
+        # completed 且非空 → 写入。
+        completed = SmartCaseMatchResponse(
+            run_id="r", status="completed", query_summary={},
+            matched_cases=[{"case_id": "c01"}], warnings=[],
+        )
+        agent._set_cached("k2", completed)
+        self.assertEqual(len(fake.set_calls), 1)
+        self.assertEqual(fake.set_calls[0][0], "k2")
+        self.assertEqual(fake.set_calls[0][2], 21600)
+
+    def test_run_writes_cache_after_full_pipeline(self) -> None:
+        """全量跑通后写入缓存，供下次命中。"""
+        fake = _FakeRedis()
+        agent = _agent(redis_client=fake)
+        resp = agent.run(_request(
+            disaster_types=["暴雨"], affected_areas=["晋南"], raw_query="晋南暴雨过程像历史上哪几次？"
+        ))
+        self.assertEqual(resp.status, "completed")
+        self.assertTrue(fake.set_calls)
+        key, value, _ = fake.set_calls[0]
+        self.assertTrue(key.startswith("smart_case_match:v1:"))
+        self.assertTrue(value["matched_cases"])
+
+    def test_run_forwards_progress_snapshots_and_cleans_listener(self) -> None:
+        """on_progress 应收到节点级进度快照，且任务结束后监听被移除。"""
+        received: list[dict] = []
+
+        def on_progress(snapshot: dict) -> None:
+            received.append(snapshot)
+
+        resp = _agent().run(
+            _request(
+                disaster_types=["暴雨"],
+                affected_areas=["晋南"],
+                raw_query="晋南暴雨过程像历史上哪几次？",
+            ),
+            on_progress=on_progress,
+        )
+        self.assertEqual(resp.status, "completed")
+        # 8 节点图会多次调用 progress.update，至少应收到早期与逐例提炼阶段。
+        messages = [item["message"] for item in received]
+        self.assertTrue(any("输入已标准化" in m for m in messages), msg=messages)
+        self.assertTrue(any("正在提炼第 1/3 个相似个例" in m for m in messages), msg=messages)
+        self.assertTrue(any("正在提炼第 2/3 个相似个例" in m for m in messages), msg=messages)
+        # 快照应携带百分比，且单调不倒退。
+        percentages = [item["percentage"] for item in received]
+        self.assertEqual(percentages, sorted(percentages))
+        # 运行结束后监听必须移除：对同一 run_id 再 update，回调不应再触发。
+        before = len(received)
+        progress.update(resp.run_id, "after", "运行结束后的残留更新", 100)
+        self.assertEqual(len(received), before)
+

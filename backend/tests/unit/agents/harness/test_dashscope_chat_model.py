@@ -195,3 +195,48 @@ class StreamTest(unittest.TestCase):
         list(model._stream([HumanMessage(content="问题")], run_manager=_Manager()))
         self.assertEqual(tokens, ["流式"])
 
+
+class UsageTelemetryTest(unittest.TestCase):
+    """usage 埋点：_normalize_usage 双键归一化、_stream 末块携带 usage_metadata。"""
+
+    def test_normalize_usage_adds_both_key_sets(self) -> None:
+        """DashScope 原生键 → 同时补 OpenAI 标准键，保证 langfuse 各版本都能解析。"""
+        from app.agents.harness.dashscope_chat_model import _normalize_usage
+
+        normalized = _normalize_usage({"input_tokens": 10, "output_tokens": 5, "total_tokens": 15})
+        self.assertEqual(normalized["input_tokens"], 10)
+        self.assertEqual(normalized["output_tokens"], 5)
+        self.assertEqual(normalized["prompt_tokens"], 10)
+        self.assertEqual(normalized["completion_tokens"], 5)
+        self.assertEqual(normalized["total_tokens"], 15)
+
+    def test_normalize_usage_empty(self) -> None:
+        """空 usage 返回含 0 的归一化键，不抛异常。"""
+        from app.agents.harness.dashscope_chat_model import _normalize_usage
+
+        normalized = _normalize_usage({})
+        self.assertEqual(normalized["input_tokens"], 0)
+        self.assertEqual(normalized["prompt_tokens"], 0)
+        self.assertEqual(normalized["total_tokens"], 0)
+
+    def test_stream_emits_final_chunk_with_usage_metadata(self) -> None:
+        """流式末块携带 usage 时，补一个带 generation_info.usage_metadata 的收尾块。"""
+        from langchain_core.outputs import ChatGenerationChunk
+
+        client = FakeChatClient(content="流式回答")
+        client.stream_chunks = [
+            {"content": "流式回答", "tool_calls": None, "usage": None, "finish_reason": None},
+            {"content": "", "tool_calls": None, "usage": {"input_tokens": 9, "output_tokens": 4, "total_tokens": 13}, "finish_reason": "stop"},
+        ]
+        model = DashScopeChatModel(client=client)
+        chunks = list(model._stream([HumanMessage(content="问题")]))
+        # 文本内容不被空块污染。
+        text = "".join(chunk.message.content for chunk in chunks)
+        self.assertEqual(text, "流式回答")
+        # 最后一个块携带 usage_metadata（归一化后）。
+        tail = [chunk for chunk in chunks if isinstance(chunk, ChatGenerationChunk)]
+        final = tail[-1]
+        self.assertIsNotNone(final.generation_info)
+        usage = final.generation_info.get("usage_metadata") or {}
+        self.assertEqual(usage.get("input_tokens"), 9)
+        self.assertEqual(usage.get("prompt_tokens"), 9)

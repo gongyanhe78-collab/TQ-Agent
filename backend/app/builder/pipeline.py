@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+import uuid
 from pathlib import Path
 
 from app.core.config import Settings
 from app.domain import (
     ParsedCase,
+    TextChunk,
+    apply_llm_fallback,
+    associate_warnings_to_cases,
+    dedupe_case_warnings,
     extract_metrics_hybrid,
     infer_report_month,
     parse_pdf_text,
+    parse_pdf_warnings,
 )
 from app.storage.initializer import initialize_storage
 from app.storage.milvus.chunks import (
@@ -25,6 +31,11 @@ from app.storage.postgres.case_repository import (
     delete_cases_by_source_pdf,
     find_case_ids_by_source_pdf,
     insert_parsed_case,
+)
+from app.storage.postgres.warning_repository import (
+    delete_warnings_by_source_pdf,
+    insert_warnings,
+    link_case_warnings,
 )
 
 from .embedding import DashScopeEmbeddingClient
@@ -69,16 +80,46 @@ def build_pdf(
             for parsed_case in cases:
                 parsed_case.metrics = extract_metrics_hybrid(parsed_case, use_llm=True)
 
+        # ---- 预警结构化链路（P0~P3）：规则表格 + LLM 叙述兜底 -> 入库 -> 关联 ----
+        warning_sections = parse_pdf_warnings(document.text, source_pdf=path.name)
+        warning_sections = apply_llm_fallback(
+            warning_sections,
+            source_pdf=path.name,
+            use_llm=use_llm_metrics,
+        )
+        all_warnings = [warning for sec in warning_sections for warning in sec.warnings]
+        # 预分配 case_id：预警关联与个例入库共用同一标识。
+        for parsed_case in cases:
+            if not parsed_case.case.case_id:
+                parsed_case.case.case_id = str(uuid.uuid4())
+        case_summaries = [
+            {
+                "case_id": parsed_case.case.case_id,
+                "start_date": parsed_case.case.start_date,
+                "end_date": parsed_case.case.end_date,
+                "disasters": [item.disaster_name for item in parsed_case.disasters],
+                "regions": [item.region_name for item in parsed_case.regions],
+            }
+            for parsed_case in cases
+        ]
+        links = dedupe_case_warnings(
+            associate_warnings_to_cases(all_warnings, case_summaries)
+        )
+        _attach_warning_chunks(cases, links, all_warnings)
+
         old_case_ids = find_case_ids_by_source_pdf(settings, path.name)
         delete_chunk_vectors(settings, old_case_ids)
         delete_case_vectors(settings, old_case_ids)
         delete_cases_by_source_pdf(settings, path.name)
+        delete_warnings_by_source_pdf(settings, path.name)
 
         inserts = []
         review_count = 0
+        warning_ids = insert_warnings(settings, all_warnings)
         for parsed_case in cases:
             inserts.append(insert_parsed_case(settings, parsed_case))
             review_count += generate_metric_reviews(settings, parsed_case)
+        link_count = link_case_warnings(settings, links, warning_ids)
         update_build_task(settings, task_id, "pg_done", case_count=len(cases))
 
         chunks = [chunk for parsed_case in cases for chunk in parsed_case.chunks]
@@ -97,6 +138,8 @@ def build_pdf(
             "pdf": path.name,
             "task_id": task_id,
             "case_count": len(cases),
+            "warning_count": len(all_warnings),
+            "warning_link_count": link_count,
             "chunk_count": len(chunks),
             "vector_count": vector_count,
             "case_vector_count": case_vector_result["case_vector_count"],
@@ -111,6 +154,63 @@ def build_pdf(
     except Exception as exc:
         update_build_task(settings, task_id, "failed", error=str(exc)[:2000])
         raise
+
+
+def _attach_warning_chunks(
+    cases: list[ParsedCase],
+    links: list,
+    warnings: list,
+) -> None:
+    """把窗口内关联的预警拼成 warning 类型文本块挂到对应个例。
+
+    目的（P0）：让预警原文（区域/内容）随个例进入 Milvus，检索时可命中
+    "暴雪预警"等原文，而不仅依赖结构化上下文块。
+
+    参数说明：
+        cases: 已解析的个例列表（chunks 会被追加）。
+        links: associate_warnings_to_cases 产出的关联列表。
+        warnings: 该 PDF 解析出的全部预警。
+    """
+    warning_by_key = {
+        (warning.issue_time.isoformat(), warning.warning_type, warning.level): warning
+        for warning in warnings
+        if warning.issue_time is not None
+    }
+    for parsed_case in cases:
+        for link in links:
+            if link.case_id != parsed_case.case.case_id or link.issue_time is None:
+                continue
+            warning = warning_by_key.get(
+                (link.issue_time.isoformat(), link.warning_type, link.level)
+            )
+            if warning is None:
+                continue
+            variant = f"（{warning.variant}）" if warning.variant else ""
+            content = (
+                f"{warning.issue_time:%Y-%m-%d %H:%M} "
+                f"{warning.warning_type}{warning.level}预警{variant}\n"
+                f"预警区域：{warning.area_text or '未知'}\n"
+                f"{warning.content or ''}"
+            ).strip()
+            seq = (
+                sum(
+                    1
+                    for chunk in parsed_case.chunks
+                    if chunk.chunk_type == "warning"
+                )
+                + 1
+            )
+            parsed_case.chunks.append(
+                TextChunk(
+                    chunk_type="warning",
+                    content=content,
+                    title=f"{parsed_case.case.title} -> 预警服务",
+                    seq=seq,
+                    case_id=parsed_case.case.case_id,
+                    case_code=parsed_case.case.case_code,
+                    char_count=len(content),
+                )
+            )
 
 
 def _assign_case_codes(cases: list[ParsedCase], source_pdf: str) -> None:

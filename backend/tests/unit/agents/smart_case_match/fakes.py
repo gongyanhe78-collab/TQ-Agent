@@ -270,6 +270,7 @@ def build_agent_with_fakes(
     chat_handlers: dict[str, Any] | None = None,
     chat_available: bool = True,
     chat_fail: bool = False,
+    redis_client: Any | None = None,
 ) -> Any:
     """用假数据源 + 假模型组装一个可直接 run 的 SmartCaseMatchAgent。"""
     from app.agents.smart_case_match.agent import SmartCaseMatchAgent
@@ -281,6 +282,11 @@ def build_agent_with_fakes(
     rerank = FakeRerankClient(rerank_available, rerank_fail)
     chat = FakeChatClient(chat_handlers, available=chat_available, fail=chat_fail)
     llm = SmartCaseLlmService(chat)
+    # 测试默认禁用 Redis 缓存，避免与真实 Redis 交互；缓存测试自行注入假客户端。
+    if redis_client is None:
+        from app.storage.redis.client import RedisClient
+
+        redis_client = RedisClient("redis://localhost:6379/0", enabled=False)
     return SmartCaseMatchAgent(
         Settings.from_env(),
         store=store,  # type: ignore[arg-type]
@@ -288,6 +294,7 @@ def build_agent_with_fakes(
         rerank_client=rerank,
         chat_client=chat,
         llm_service=llm,
+        redis_client=redis_client,
     )
 
 

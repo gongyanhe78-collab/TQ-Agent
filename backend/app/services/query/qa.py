@@ -429,8 +429,8 @@ class QuestionAnswerAgent:
                         f"（{case.start_date.isoformat()}"
                         f"~{case.end_date.isoformat() if case.end_date else ''}）"
                     )
-                # 1a 修复：兜底清单不再用 [P1]~[Pn] 做列表标记（用户页面仍回显 P 编号），
-                # 改为纯序号 + 个例名称/日期，引用编号只跟在具体事实后。
+                # 1a 修复：兜底清单不用 [P1]~[Pn] 做列表标记，改为纯序号 + 个例名称/日期，
+                # 用户最终输出不再出现 P/C 编号。
                 lines.append(f"{index}. {case.title}{date_range}")
             # 截断提示：命中数超过展示上限时告知用户还有未列出的个例。
             hidden = len(result.cases) - min(len(result.cases), MAX_CASES_IN_CONTEXT)
@@ -445,14 +445,14 @@ class QuestionAnswerAgent:
                 for index, case in enumerate(result.reference_cases[:1], start=1):
                     metric_text = metric_summary(case)
                     lines.append(
-                        f"[R{index}] {case.title}：{metric_text or '暂无结构化指标'}"
+                        f"{index}. {case.title}：{metric_text or '暂无结构化指标'}"
                     )
             if result.cases:
                 lines.append("已检索到以下候选个例：")
                 for index, case in enumerate(result.cases[:5], start=1):
                     metric_text = metric_summary(case)
                     lines.append(
-                        f"[P{index}] {case.title}：{metric_text or '暂无结构化指标摘录'}"
+                        f"{index}. {case.title}：{metric_text or '暂无结构化指标摘录'}"
                     )
             if lines:
                 lines.append("以上为 PostgreSQL 结构化事实摘录，未使用模型扩写。")
@@ -463,7 +463,7 @@ class QuestionAnswerAgent:
         for index, chunk in enumerate(result.chunks[: self.max_context_chunks], start=1):
             text = " ".join(chunk.text.split())
             lines.append(
-                f"[C{index}] {chunk.title}：{text[:500]}"
+                f"{index}. {chunk.title}：{text[:500]}"
             )
         lines.append("以上为原文证据摘录，未使用模型扩写。")
         return "\n".join(lines)

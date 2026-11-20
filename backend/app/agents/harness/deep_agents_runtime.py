@@ -21,6 +21,7 @@ from app.agents.tools.schemas import (
 )
 from app.core.config import Settings
 from app.agents.smart_case_match.agent import SmartCaseMatchAgent
+from app.agents.harness.progress_bridge import get_progress_sink
 from app.agents.harness.repeat_guard import RepeatCallGuardMiddleware
 from app.agents.smart_case_match.agent_card import SMART_CASE_MATCH_AGENT_CARD
 from app.agents.smart_case_match.infrastructure.data_store import PgMilvusDataStore
@@ -33,6 +34,61 @@ from app.services.vector.hybrid import MilvusHybridRetriever
 ALLOWED_TOOL_NAMES: frozenset[str] = frozenset(
     {"pg_find_cases", "pg_count_cases", "milvus_search_chunks", "object_lookup_images", "smart_case_match_search"}
 )
+
+
+# 相似个例结果缓存复用进程级共享 Redis 客户端：工具每次调用都新建连接会泄漏连接池。
+_scm_redis_client: Any | None = None
+
+
+def _shared_scm_redis(settings: Settings) -> Any:
+    """返回进程级共享的相似个例缓存 RedisClient（懒初始化，失败静默降级）。
+
+    参数说明：
+        settings: 项目配置。
+    返回：
+        RedisClient 实例；未启用缓存时返回 disabled 客户端。
+    """
+    global _scm_redis_client
+    if _scm_redis_client is None:
+        from app.storage.redis.client import RedisClient
+
+        _scm_redis_client = RedisClient(
+            settings.redis_url,
+            enabled=bool(getattr(settings, "smart_case_match_cache_enabled", True)),
+        )
+    return _scm_redis_client
+
+
+# P1：喂给相似个例子 Agent 的匹配结果精简字段白名单。
+# 只保留前端三段式展示与主 Agent 分析所需的结构字段；图片 URL、维度诊断等
+# 大字段在工具返回层裁掉，从根上缩小子 Agent（model#4）与主 Agent（model#7）
+# 的输入上下文。页面直接调用 /api/smart-case-match 与 Redis 缓存仍走完整结果。
+_SCM_AGENT_CASE_KEEP_FIELDS: frozenset[str] = frozenset({
+    "case_id", "rank", "title", "date_range", "disaster_types",
+    "affected_areas", "source_pdf", "retrieval_score", "score_breakdown",
+    "match_reasons", "key_references", "key_differences", "similarities",
+    "reference_source", "reference_status",
+})
+
+
+def _trim_scm_result_for_agent(result: dict[str, Any]) -> dict[str, Any]:
+    """把 smart_case_match_search 的完整结果精简成喂给 Agent 的视图（P1）。
+
+    参数说明：
+        result: SmartCaseMatchResponse.model_dump() 的完整结果字典。
+    返回：
+        精简后的结果字典：matched_cases 每个个例只保留展示字段，
+        图片 URL 与维度诊断等大字段被裁掉；顶层结构化字段原样保留。
+    """
+    trimmed = dict(result)
+    cases = list(result.get("matched_cases") or [])
+    keep = []
+    for case in cases:
+        if not isinstance(case, dict):
+            continue
+        keep.append({key: case[key] for key in _SCM_AGENT_CASE_KEEP_FIELDS if key in case})
+    trimmed["matched_cases"] = keep
+    return trimmed
 
 
 def build_runtime_tools(
@@ -184,8 +240,15 @@ def build_runtime_tools(
             store=store,
             embedding_client=embedding_client,
             rerank_client=reranker,
+            redis_client=_shared_scm_redis(settings),
         )
-        return agent.run(request).model_dump()
+        # 进度桥接：读取当前上下文的进度回调（supervisor 图调用时注入），
+        # 透传给 8 节点图，让节点级进度实时推到 SSE；非流式/无回调时静默。
+        result = agent.run(request, on_progress=get_progress_sink()).model_dump()
+        # P1：工具返回层精简喂给子 Agent 的匹配明细（裁掉图片/维度诊断大字段），
+        # 缩小子 Agent 生成回复（model#4）与主 Agent 最终回答（model#7）的输入上下文；
+        # 结构化展示字段（title/date/相似度/理由/参考经验/关键差异）全部保留。
+        return _trim_scm_result_for_agent(result)
 
     pg_find_cases.description = TOOL_DESCRIPTIONS["pg_find_cases"]
     pg_count_cases.description = TOOL_DESCRIPTIONS["pg_count_cases"]
@@ -263,10 +326,12 @@ def build_subagent_specs(
                 "只问“为什么选第几个/解释一下”时携带 previous_results 与 follow_up，"
                 "不重跑全管线。同一参数禁止重复调用。"
                 "【结构化输出要求】调用 smart_case_match_search 拿到 JSON 结果后，"
-                "在最终回答中按响应格式输出：report 字段写一份完整的中文研判报告（Markdown，"
-                "含 Top3 个例信息、匹配理由、参考经验、关键差异、预警建议）；"
-                "matched_cases / forecast_summary / forecast_tips / warnings 四个字段"
-                "必须从工具返回的 JSON 中【原样拷贝】，禁止改写、遗漏或自行编造。"
+                "在最终回答中按响应格式输出：report 字段只写【一句话中文结论】"
+                "（≤100 字，直接概述匹配结论与最高风险点），禁止展开、禁止逐条重写"
+                "Top3 明细（标题/日期/相似度/理由/参考经验/关键差异全部由 matched_cases"
+                "结构化字段承载）；matched_cases / forecast_summary / forecast_tips /"
+                "warnings 四个字段必须从工具返回的 JSON 中【原样拷贝】，禁止改写、"
+                "遗漏或自行编造。"
             ),
             "tools": [by_name["smart_case_match_search"]],
             "response_format": SmartCaseMatchStructuredReply,
@@ -370,11 +435,14 @@ _PRODUCTION_SYSTEM_PROMPT = """你是山西省气象灾害个例智能问答系�
 6. 最终回答必须用中文直接给出用户要的结论（数量、灾种、地点、数值、过程实况等）；
    禁止在最终回答中输出思考过程、英文叙述、write_todos 计划 JSON 回显或"已完成"之类的确认语；
    最终消息只包含用户要看的结论正文，并在最后一条消息给出，不要在最后一条消息前结束。
+   禁止在最终回答中出现任何引用编号（如 P1、C1、R1、I1），引用出处用个例名称、实际发生日期或原文标题表述。
 7. 委派目标只能是子 Agent：pg_agent / milvus_agent / object_agent / smart_case_match_agent；
    工具（pg_find_cases / pg_count_cases / milvus_search_chunks / object_lookup_images）只能直接调用，禁止把工具名当作委派目标（deepagents 会拒绝）。
 8. case_id 必须从任务文本【强制白名单/个例白名单】中逐字符原样复制，禁止手写、缩写、改写；
    若工具返回空结果，先检查 case_id 是否与白名单完全一致，再更换参数或委派 pg_agent 交叉核对，禁止用完全相同参数重复调用同一工具（守卫会拦截）。
-7. 跨轮指代（用户说「上面/刚才/上次/这几次/那次」）：用户指代的是上一轮会话中已经定位的个例。
+9. 相似个例匹配（smart_case_match_agent）委派返回后：直接基于其结构化结果（matched_cases / forecast_summary / forecast_tips）写最终回答；禁止在拿到结果后再做 milvus_search_chunks / 重复 write_todos / 重新委派同类子 Agent。
+10. 相似个例的明细（标题/日期/相似度/匹配理由/参考经验/关键差异）交给结构化小节（页面按 matched_cases 自动分三段展示），最终回答正文聚焦过程定性、机制分析、风险研判与预警建议，不要逐条重复罗列 Top3 明细。
+11. 跨轮指代（用户说「上面/刚才/上次/这几次/那次」）：用户指代的是上一轮会话中已经定位的个例。
    以任务文本【上一轮指代个例（强制白名单）】中的 case_ids 为唯一依据：
    - 只允许分析白名单内的个例，禁止按日期窗/灾种重新全库检索，禁止扩大到白名单之外；
    - 委派 milvus_agent / object_agent 时，case_ids 必须等于该白名单；
@@ -436,7 +504,7 @@ def build_production_agent(
             tool_description=_WRITE_TODOS_TOOL_DESCRIPTION,
         ), CancellationMiddleware(), StreamModelMiddleware(),
         RepeatCallGuardMiddleware(
-            max_rounds=8, duplicate_threshold=2, agent_label="主Agent"
+            max_rounds=5, duplicate_threshold=2, agent_label="主Agent"
         )],
         subagents=subagents,
         system_prompt=_PRODUCTION_SYSTEM_PROMPT,
@@ -476,3 +544,5 @@ def build_deep_agent(
         system_prompt=prompt,
         name="risk_supervisor_deep_agent",
     )
+
+

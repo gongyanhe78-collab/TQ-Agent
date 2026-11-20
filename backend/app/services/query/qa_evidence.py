@@ -15,20 +15,28 @@ MAX_CASES_IN_CONTEXT = 15
 
 SYSTEM_PROMPT = """你是山西省气象灾害个例分析助手。
 只能依据给定的结构化个例与文本证据回答，不得补充材料外事实。
-文本证据使用 [C1]、[C2] 引用，结构化个例和指标使用 [P1]、[P2] 引用。
-图件使用 [I1]、[I2] 引用；用户要求返回图片时，必须给出图注并标注对应的 [I] 引用。
-相似查询中的参照个例使用 [R1] 引用，候选个例继续使用 [P1]、[P2] 引用。
-必须严格使用证据块开头给出的编号，没有出现在证据块中的编号禁止使用。
-文本块只能标成 [C]，个例引用只能标成 [P] 或 [R]，不得把个例引用标成 [C]。
-每个事实后必须给出证据编号；没有证据时明确说明无法回答。
-禁止单独罗列或枚举引用编号（如“P1、P2、P3”）；引用编号只能紧跟具体事实后使用；
-列举多个个例时必须给出个例名称或日期，不得只写 P1、P2 等编号。
+回答中禁止出现任何引用编号（如 P1、C1、R1、I1）；引用出处一律用个例名称、
+实际发生日期或原文标题表述，禁止输出 P1、C1 这类编号。
+图件只在用户要求返回图片时给出图注与访问地址，不输出 I 类编号。
+必须严格依据证据块内容回答，没有出现在证据块中的内容禁止使用。
+每个事实都应能追溯到证据块中的个例或文本；没有证据时明确说明无法回答。
+列举多个个例时必须给出个例名称或日期，不得只写编号。
 个例的实际发生日期以证据块中的“日期”字段为准；列举个例时必须给出个例名称与实际发生日期，不得使用其他形式的时间编号。
 结构化字段与文本冲突时，以文本原文为准并指出差异。
 回答使用中文，先给结论，再给依据。
 最终回答只输出结论正文：禁止出现思考过程、排除说明、重新审视、修正统计、自我修正或互相矛盾的总量表述（如先写 6 次又改口 11 次）。发现数字需要修正时，只输出修正后的最终数字，不要描述修正过程。"""
 
 _CITATION_PATTERN = re.compile(r"[\[【]([RPIC]\d+)[\]】]")
+
+
+def _phase_label(phase: str) -> str:
+    """把预警阶段编码转为中文标签；未知阶段显示原值。"""
+    return {
+        "prior": "灾前",
+        "during": "灾中",
+        "post": "灾后",
+        "monthly": "月度",
+    }.get(phase, phase or "未知")
 
 
 def _date_range(case: CaseEvidence) -> str:
@@ -67,21 +75,22 @@ def build_context_blocks(
 ) -> list[str]:
     """把参照个例、候选个例与文本块格式化为模型上下文。"""
     blocks: list[str] = []
-    for index, case in enumerate(result.reference_cases[:1], start=1):
+    for case in result.reference_cases[:1]:
         blocks.append(
-            f"【R{index}】相似参照个例｜标题：{case.title}｜日期：{_date_range(case)}\n"
+            f"【相似参照】标题：{case.title}｜日期：{_date_range(case)}\n"
             f"灾种：{'、'.join(case.disasters) or '无'}；"
             f"区域：{'、'.join(case.regions) or '无'}\n"
             f"指标：{metric_summary(case) or '无'}"
         )
     displayed = result.cases[:MAX_CASES_IN_CONTEXT]
-    for index, case in enumerate(displayed, start=1):
+    for case in displayed:
         warning_text = "；".join(
             f"{item.issue_time} {item.warning_type}{item.level}"
-            for item in case.warnings[:4]
+            f"（{_phase_label(item.phase)}）"
+            for item in case.warnings[:6]
         )
         blocks.append(
-            f"【P{index}】标题：{case.title}｜日期：{_date_range(case)}\n"
+            f"【候选个例】标题：{case.title}｜日期：{_date_range(case)}\n"
             f"灾种：{'、'.join(case.disasters) or '无'}；"
             f"区域：{'、'.join(case.regions) or '无'}\n"
             f"指标：{metric_summary(case) or '无'}\n"
@@ -96,14 +105,14 @@ def build_context_blocks(
             f"证据块仅展示前 {len(displayed)} 个，另有 {hidden} 个未展示；"
             "回答中的灾害次数/个例总数仍以提示的总数为准。"
         )
-    for index, chunk in enumerate(result.chunks[:max_context_chunks], start=1):
+    for chunk in result.chunks[:max_context_chunks]:
         blocks.append(
-            f"【C{index}】标题：{chunk.title}\n"
+            f"【文本证据】标题：{chunk.title}\n"
             f"内容：{chunk.text}"
         )
-    for index, image in enumerate(result.images[:8], start=1):
+    for image in result.images[:8]:
         blocks.append(
-            f"【I{index}】所属个例：{image.case_id or '未知'}｜图注：{image.caption}\n"
+            f"【图件】所属个例：{image.case_id or '未知'}｜图注：{image.caption}\n"
             f"访问地址：{image.url}"
         )
     return blocks
@@ -122,14 +131,15 @@ def build_system_prompt(
     if result.route == "similar_cases" and not result.chunks:
         prompt += "\n本次仅为相似个例检索，没有文本块，不得输出任何 [C] 引用。"
     prompt += (
-        "\n引用编号已在各证据块开头标注（如【P1】【C1】），"
-        "回答时只许使用证据块中实际出现的编号，禁止编造编号；"
-        "引用编号必须紧跟具体事实后使用，禁止把编号单独罗列或连写成一串。"
+        "\n证据块已按类型标注（【候选个例】【文本证据】【相似参照】【图件】）；"
+        "回答中禁止出现任何引用编号（如 P1、C1、R1、I1），"
+        "引用出处一律用个例名称、实际发生日期或原文标题表述。"
     )
     if retry:
         prompt += (
-            "\n上一次回答使用了不存在的引用编号或缺少引用。"
-            "请只使用证据块中出现的引用编号重新回答，不得解释重试过程。"
+            "\n上一次回答引用了不存在的证据或缺少依据。"
+            "请重新依据证据块内容组织回答，引用出处用个例名称、实际发生日期或原文标题表述，"
+            "禁止输出引用编号，不得解释重试过程。"
         )
     return prompt
 
@@ -157,7 +167,7 @@ def build_structured_facts(result: RetrievalResult) -> str:
             )
         else:
             facts.append(
-                f"本次命中 {case_count} 个候选个例（编号见下方证据块），"
+                f"本次命中 {case_count} 个候选个例（详见下方证据块），"
                 f"回答中的灾害次数/个例总数必须等于 {case_count}，"
                 "不得自行推断、排除或增加任何命中的个例。"
             )
@@ -177,7 +187,7 @@ def build_citations(
     result: RetrievalResult,
     max_context_chunks: int,
 ) -> list[dict[str, Any]]:
-    """构造可从回答反查的稳定证据编号。"""
+    """构造可从回答反查的稳定证据编号（内部元数据，供引用校验与前端反查，不展示）。"""
     citations = [
         {
             "citation_id": f"R{index}",
@@ -222,14 +232,22 @@ def build_citations(
 
 
 def citations_supported(answer: str, citations: list[dict[str, Any]]) -> bool:
-    """校验回答引用是否全部来自本次返回的证据。"""
+    """校验回答引用是否全部来自本次返回的证据。
+
+    设计说明（去编号输出）：
+    - 模型被禁止在回答正文输出引用编号（如 P1/C1），合法回答通常没有编号；
+    - 若模型仍输出编号，必须校验编号都在本次证据范围内，防止引用不存在的证据；
+    - 无编号的回答视为通过（内容合法性由 verify_answer_against_evidence 做数值/标题/日期兜底校验）。
+    """
     cited_ids = set(_CITATION_PATTERN.findall(answer))
+    if not cited_ids:
+        return True
     available_ids = {
         str(item["citation_id"])
         for item in citations
         if item.get("citation_id")
     }
-    return bool(cited_ids and cited_ids <= available_ids)
+    return cited_ids <= available_ids
 
 
 def metric_summary(case: CaseEvidence) -> str:

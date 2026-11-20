@@ -30,13 +30,14 @@
         <span v-else class="user-text">{{ message.content }}</span>
       </template>
 
-      <SmartCaseResult
+      <div
         v-if="
           message.role === 'assistant' &&
-          message.agent_type === 'smart_case_match' &&
-          message.agent_result?.matched_cases
+          smartCaseSectionsMarkdown(message.agent_result)
         "
-        :result="message.agent_result"
+        class="markdown-body smart-case-sections"
+        v-html="renderMarkdown(smartCaseSectionsMarkdown(message.agent_result))"
+        @click="openMarkdownImage($event, message)"
       />
 
       <AgentFlowPanel
@@ -103,7 +104,6 @@
 </template>
 
 <script setup>
-import SmartCaseResult from "../SmartCaseResult.vue";
 import AgentFlowPanel from "./AgentFlowPanel.vue";
 import ProcessingStatus from "../ProcessingStatus.vue";
 import AssistantMessageActions from "../AssistantMessageActions.vue";
@@ -115,6 +115,7 @@ import {
   resolveMarkdownImage,
   showMessageActions,
   showTextContent,
+  smartCaseSectionsMarkdown,
 } from "./chatRendering";
 
 defineProps({
@@ -270,6 +271,12 @@ const openMarkdownImage = (event, message) => {
 }
 
 /* 可点击图片 ID 保留原有代码样式，并用蓝色下划线提示可点击。 */
+.smart-case-sections {
+  border-top: 1px solid #e4e4e0;
+  margin-top: 18px;
+  padding-top: 16px;
+}
+
 .web-search-badge {
   background: #eef6f2;
   border: 1px solid #cfe5da;

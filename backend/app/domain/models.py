@@ -177,6 +177,7 @@ class CaseWarning:
         case_id: 个例标识。
         warning_type/level/issue_time: 预警标识信息，入库时由 warning_id 替代。
         relation: 关联方式：explicit（显式）/temporal（时间窗）/monthly（月度兜底）。
+        phase: 三阶段划分：prior（灾前）/during（灾中）/post（灾后）/monthly（月度兜底）。
         confidence: 关联置信度（0~1）。
         source_text: 关联依据原文。
     """
@@ -186,6 +187,7 @@ class CaseWarning:
     issue_time: Optional[datetime] = None
     case_id: Optional[str] = None
     relation: str = "temporal"
+    phase: str = "monthly"
     confidence: float = 0.5
     source_text: str = ""
 

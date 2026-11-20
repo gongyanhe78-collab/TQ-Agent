@@ -23,6 +23,16 @@ from .parsing import (
     split_processes,
     split_sections,
 )
+from .warnings import (
+    WarningSection,
+    apply_llm_fallback,
+    associate_warnings_to_cases,
+    compute_warning_phase,
+    dedupe_case_warnings,
+    parse_pdf_warnings,
+    parse_warning_table,
+    split_warning_parts,
+)
 from .taxonomy import (
     AREA_ALIASES,
     DISASTER_BROAD_TERMS,
@@ -55,6 +65,10 @@ __all__ = [
     "split_sections", "split_processes", "extract_date_range",
     "extract_disaster_types", "extract_metrics", "parse_pdf_text", "infer_report_month",
     "build_text_chunks",
+    # 预警解析与三阶段关联
+    "WarningSection", "split_warning_parts", "parse_warning_table",
+    "parse_pdf_warnings", "apply_llm_fallback", "compute_warning_phase",
+    "associate_warnings_to_cases", "dedupe_case_warnings",
     # 画像与混合抽取
     "DISASTER_METRIC_PROFILE", "profile_for_disasters",
     "extract_metrics_hybrid", "merge_metrics",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import unittest
+from typing import Any
 from unittest.mock import MagicMock
 
 from app.agents.supervisor import AgentBudget, SupervisorAgent
@@ -11,6 +12,7 @@ from app.agents.supervisor.agent import (
     _callback_agent_label,
     _parse_callback_inputs,
 )
+from app.agents.harness.progress_bridge import get_progress_sink
 from app.agents.harness.stream_model_middleware import current_stream_emit
 from app.core.config import Settings
 
@@ -328,3 +330,47 @@ class TestInvokeDeepGraphEvents(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TestDeepGraphProgressBridge(unittest.TestCase):
+    """_invoke_deep_graph 应把图内进度快照翻译成 progress 事件并复位上下文。"""
+
+    def test_bridges_smart_case_progress_to_sse(self) -> None:
+        """图执行期间 sink 可用，快照被翻译为 progress 事件推送；结束后复位。"""
+        emitted: list[dict] = []
+        deep_agent = MagicMock()
+
+        def fake_invoke(*args: Any, **kwargs: Any) -> dict:
+            # 图内部（同一线程）应能读到进度回调并推送快照。
+            sink = get_progress_sink()
+            self.assertIsNotNone(sink)
+            sink({
+                "node": "extract_case_references",
+                "message": "正在提炼第 2/3 个相似个例",
+                "percentage": 77,
+            })
+            return {"messages": []}
+
+        deep_agent.invoke.side_effect = fake_invoke
+        supervisor = _build_supervisor(deep_agent=deep_agent)
+        supervisor._invoke_deep_graph("委派任务", on_event=emitted.append, on_delta=None)
+
+        progress_events = [item for item in emitted if item.get("type") == "progress"]
+        self.assertEqual(len(progress_events), 1)
+        event = progress_events[0]
+        self.assertEqual(event["message"], "正在提炼第 2/3 个相似个例")
+        self.assertEqual(event["agent"], "smart_case_match_agent")
+        self.assertEqual(event["node"], "extract_case_references")
+        self.assertEqual(event["percentage"], 77)
+        self.assertEqual(event["status"], "running")
+        # 图调用结束（含异常路径）后 sink 必须复位，避免跨请求泄漏。
+        self.assertIsNone(get_progress_sink())
+
+    def test_resets_sink_on_exception(self) -> None:
+        """图调用抛异常时 sink 也要复位。"""
+        deep_agent = MagicMock()
+        deep_agent.invoke.side_effect = RuntimeError("graph boom")
+        supervisor = _build_supervisor(deep_agent=deep_agent)
+        with self.assertRaises(RuntimeError):
+            supervisor._invoke_deep_graph("委派任务", on_event=lambda _r: None)
+        self.assertIsNone(get_progress_sink())
+

@@ -310,6 +310,12 @@ const describeAgentEvent = (event) => {
   const type = String(event?.type || "");
   const agent = String(event?.agent || "");
   const tool = String(event?.tool || "");
+  // 细粒度进度事件（如相似个例匹配 8 节点图内部"正在提炼第 2/3 个相似个例"）。
+  if (type === "progress") {
+    const message = String(event?.message || "").trim();
+    if (message) return message;
+    return `正在执行 ${agent || "子 Agent"} 内部流程…`;
+  }
   if (type === "plan") return "正在制定执行计划";
   if (type === "delegate") return `正在调用子 Agent：${agent || tool || "未知"}`;
   if (type === "tool") return `正在调用工具：${tool || "未知"}`;
@@ -362,6 +368,15 @@ const streamAssistantAnswer = async (question, assistantMessage, extraPayload = 
         },
         onMetadata: (payload) => applyMetadata(assistantMessage, payload),
         onAgentEvent: (event) => {
+          // 细粒度进度事件（type=progress）：只更新"当前正在做什么"一行，
+          // 不写入执行流面板（避免把瞬时阶段堆进 agent_runs 污染历史明细）。
+          if (event?.type === "progress") {
+            const detail = describeAgentEvent(event);
+            if (detail && assistantMessage.progress) {
+              assistantMessage.progress = { ...assistantMessage.progress, detail };
+            }
+            return;
+          }
           // 第二层：实时 Agent 执行事件按 event_id 去重追加到执行流面板。
           // 同一工具的 running/completed 合并为一条（原地替换），
           // retrieval 到达后由 applyMetadata 用权威 agent_runs 整体覆盖对齐。

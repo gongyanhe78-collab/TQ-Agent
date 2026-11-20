@@ -130,14 +130,15 @@ class TestQuestionAnswerFallback(unittest.TestCase):
     """模型不可用时必须返回可追溯证据，而不是编造答案。"""
 
     def test_fallback_keeps_citation(self):
-        """本地兜底回答应包含证据编号和原文。"""
+        """本地兜底回答应包含证据序号+标题和原文，且不出现 [C1] 编号。"""
         agent = QuestionAnswerAgent(_FakeRetrieval(), _UnavailableChat())
 
         result = agent.answer("2025年7月北部暴雨最大降水量是多少？")
 
         self.assertFalse(result["llm_used"])
-        self.assertIn("[C1]", result["answer"])
+        self.assertIn("1. 7月过程 -> 实况描述", result["answer"])
         self.assertIn("303mm", result["answer"])
+        self.assertNotIn("[C1]", result["answer"])
         self.assertEqual(result["chunks"][0]["chunk_id"], "chunk-1")
 
     def test_similar_context_distinguishes_reference_and_candidates(self):
@@ -147,13 +148,13 @@ class TestQuestionAnswerFallback(unittest.TestCase):
 
         result = agent.answer("找几个和2025年7月23-26日北部暴雨相似的个例")
 
-        self.assertTrue(any("相似参照个例" in item for item in chat.context_blocks))
-        self.assertIn("【P1】", chat.context_blocks[-1])
-        self.assertIn("没有出现在证据块中的编号禁止使用", chat.system_prompt)
-        self.assertIn("不得把个例引用标成 [C]", chat.system_prompt)
+        self.assertTrue(any("相似参照" in item for item in chat.context_blocks))
+        self.assertIn("【候选个例】", chat.context_blocks[-1])
+        self.assertIn("禁止出现任何引用编号", chat.system_prompt)
+        self.assertIn("引用出处一律用个例名称", chat.system_prompt)
         self.assertIn("本次仅为相似个例检索，没有文本块", chat.system_prompt)
-        # 1a 修复：系统提示词不再枚举"可用引用编号只有 R1、P1…"，改为指向证据块标注。
-        self.assertIn("引用编号已在各证据块开头标注", chat.system_prompt)
+        # 去编号输出：系统提示词不再要求抄证据块编号，改为禁止输出编号。
+        self.assertNotIn("引用编号已在各证据块开头标注", chat.system_prompt)
         self.assertEqual(result["reference_cases"][0]["case_id"], "case-1")
         citation_ids = [item["citation_id"] for item in result["citations"]]
         self.assertIn("R1", citation_ids)
@@ -166,7 +167,7 @@ class TestQuestionAnswerFallback(unittest.TestCase):
         result = agent.answer("找几个和2025年7月23-26日北部暴雨相似的个例")
 
         self.assertEqual(chat.calls, 2)
-        self.assertIn("上一次回答使用了不存在的引用编号", chat.system_prompts[1])
+        self.assertIn("上一次回答引用了不存在的证据或缺少依据", chat.system_prompts[1])
         self.assertNotIn("[C1]", result["answer"])
         self.assertEqual(result["llm_status"], "ok")
 

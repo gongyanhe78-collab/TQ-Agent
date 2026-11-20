@@ -7,7 +7,7 @@ get_prior_warnings / health），内部全部走 rebuild 的 PG + Milvus + 对�
 """
 from __future__ import annotations
 
-from datetime import date as date_type, datetime
+from datetime import date as date_type, datetime, timedelta
 from typing import Any
 
 from app.core.config import Settings
@@ -217,7 +217,11 @@ class PgMilvusDataStore:
         case: dict[str, Any],
         case_start: date_type | None,
     ) -> list[dict[str, Any]]:
-        """PG 预警优先：issue_time 早于过程开始时间的预警，按发布时间倒序。"""
+        """PG 预警优先：灾前窗口内（phase=prior 且 >= start-3天）的预警，按发布时间倒序。
+
+        三阶段划分后仅把"灾前"预警作为历史参考；during/post/monthly 或超窗
+        （早于 start - prior_window）的预警不再当作该过程的灾前预警。
+        """
         records: list[dict[str, Any]] = []
         for warning in case.get("warnings") or []:
             raw_time = warning.get("issue_time")
@@ -227,7 +231,23 @@ class PgMilvusDataStore:
                 issue_date = _to_date(raw_time)
             if issue_date is None:
                 continue
-            if case_start is not None and issue_date >= case_start:
+            phase = str(warning.get("phase") or "")
+            if case_start is not None:
+                if phase == "prior":
+                    # 灾前窗口：早于前窗的预警不属于本过程。
+                    if issue_date < case_start - timedelta(days=3):
+                        continue
+                elif not phase:
+                    # 无 phase（历史数据）兜底：仅保留前窗内且早于过程开始的预警。
+                    if (
+                        issue_date >= case_start
+                        or issue_date < case_start - timedelta(days=3)
+                    ):
+                        continue
+                else:
+                    # during/post/monthly 不作为灾前参考。
+                    continue
+            elif phase and phase != "prior":
                 continue
             records.append({
                 "issue_date": issue_date.isoformat(),

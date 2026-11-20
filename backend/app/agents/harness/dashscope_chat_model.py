@@ -79,7 +79,9 @@ class DashScopeChatModel(BaseChatModel):
         content = result.get("content") or ""
         raw_tool_calls = result.get("tool_calls") or []
         # 把 token usage 放进 llm_output，供 Langfuse callback（A 路线）记录用量/成本。
-        llm_output = {"token_usage": result.get("usage") or {}}
+        # DashScope 兼容模式返回 input_tokens/output_tokens，同时补 OpenAI 标准键
+        # （prompt_tokens/completion_tokens），保证 langfuse _parse_usage 都能识别。
+        llm_output = {"token_usage": _normalize_usage(result.get("usage") or {})}
         if raw_tool_calls:
             tool_calls = [_parse_tool_call(item) for item in raw_tool_calls]
             return ChatResult(
@@ -127,6 +129,7 @@ class DashScopeChatModel(BaseChatModel):
         tools = None
         if self.bound_tools:
             tools = [convert_to_openai_tool(tool) for tool in self.bound_tools]
+        last_usage: dict[str, Any] = {}
         for chunk in self.client.stream_chat(
             messages=openai_messages,
             tools=tools,
@@ -135,6 +138,9 @@ class DashScopeChatModel(BaseChatModel):
         ):
             content = str(chunk.get("content") or "")
             tool_call_deltas = chunk.get("tool_calls") or []
+            chunk_usage = chunk.get("usage") or {}
+            if chunk_usage:
+                last_usage = _normalize_usage(chunk_usage)
             if run_manager and content:
                 run_manager.on_llm_new_token(content)
             message_kwargs: dict[str, Any] = {"content": content}
@@ -146,6 +152,13 @@ class DashScopeChatModel(BaseChatModel):
             if tool_call_deltas:
                 message_kwargs["additional_kwargs"] = {"tool_calls": tool_call_deltas}
             yield ChatGenerationChunk(message=AIMessageChunk(**message_kwargs))
+        # 流式末块 usage 兜底：以空块携带 generation_info.usage_metadata 收尾，
+        # langchain 合并后 Langfuse 流式路径（_parse_usage）即可记录真实 token 用量。
+        if last_usage:
+            yield ChatGenerationChunk(
+                message=AIMessageChunk(content="", chunk_position="last"),
+                generation_info={"usage_metadata": last_usage},
+            )
 
 
 def _to_openai_message(message: BaseMessage) -> dict[str, Any]:
@@ -227,6 +240,39 @@ def _parse_tool_call(item: dict[str, Any]) -> dict[str, Any]:
         "args": args,
         "id": str(item.get("id") or ""),
     }
+
+
+def _normalize_usage(usage: dict[str, Any]) -> dict[str, Any]:
+    """归一化 token usage：同时保留 DashScope 与 OpenAI 命名键。
+
+    参数说明：
+        usage: 模型返回的 usage 字典（如 input_tokens/output_tokens/total_tokens）。
+    返回：
+        同时含 input/output/total 与 prompt/completion/total 两套键的字典；
+        键缺失时按另一套键补齐，保证 Langfuse 各版本都能解析。
+    """
+    normalized = dict(usage or {})
+    input_tokens = (
+        normalized.get("input_tokens")
+        or normalized.get("prompt_tokens")
+        or 0
+    )
+    output_tokens = (
+        normalized.get("output_tokens")
+        or normalized.get("completion_tokens")
+        or 0
+    )
+    total_tokens = (
+        normalized.get("total_tokens")
+        or (int(input_tokens or 0) + int(output_tokens or 0))
+        or 0
+    )
+    normalized.setdefault("input_tokens", int(input_tokens or 0))
+    normalized.setdefault("output_tokens", int(output_tokens or 0))
+    normalized.setdefault("total_tokens", int(total_tokens or 0))
+    normalized.setdefault("prompt_tokens", int(input_tokens or 0))
+    normalized.setdefault("completion_tokens", int(output_tokens or 0))
+    return normalized
 
 
 def _stringify_content(content: Any) -> str:

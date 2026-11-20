@@ -151,6 +151,7 @@ def _warning_evidence(row: dict[str, Any]) -> WarningEvidence:
         area_text=str(row.get("area_text") or ""),
         content=str(row.get("content") or ""),
         relation=str(row.get("relation") or ""),
+        phase=str(row.get("phase") or ""),
         confidence=_number(row.get("confidence")),
     )
 

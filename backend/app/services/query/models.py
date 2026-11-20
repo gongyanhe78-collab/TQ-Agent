@@ -163,6 +163,7 @@ class WarningEvidence:
         warning_type/level: 预警类型与等级。
         area_text/content: 影响区域与预警正文。
         relation/confidence: 与个例的关联类型及置信度。
+        phase: 三阶段划分：prior（灾前）/during（灾中）/post（灾后）/monthly（月度兜底）。
     """
 
     warning_id: str
@@ -172,6 +173,7 @@ class WarningEvidence:
     area_text: str
     content: str
     relation: str = ""
+    phase: str = ""
     confidence: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -184,6 +186,7 @@ class WarningEvidence:
             "area_text": self.area_text,
             "content": self.content,
             "relation": self.relation,
+            "phase": self.phase,
             "confidence": self.confidence,
         }
 

@@ -238,7 +238,7 @@ def _group_case_warnings(settings: Settings, case_ids: list[str]) -> dict[str, l
         rows = connection.execute(
             "SELECT cw.case_id::text AS case_id, w.warning_id::text AS warning_id, "
             "w.issue_time, w.warning_type, w.level, w.area_text, w.content, "
-            "cw.relation, cw.confidence "
+            "cw.relation, cw.phase, cw.confidence "
             "FROM case_warning cw JOIN warning w USING (warning_id) "
             "WHERE cw.case_id::text = ANY(%s) ORDER BY w.issue_time",
             (case_ids,),

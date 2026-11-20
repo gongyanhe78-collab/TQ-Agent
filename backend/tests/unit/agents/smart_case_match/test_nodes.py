@@ -126,3 +126,38 @@ class TestNodes(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+class TestLlmRerankThreshold(unittest.TestCase):
+    """rank_and_select 的 LLM 近分微调阈值触发：分差足够大时跳过，近分梯队才调用。"""
+
+    def _nodes(self):
+        """构造节点对象。"""
+        nodes, _ = _make_nodes()
+        return nodes
+
+    def test_skips_when_scores_well_separated(self) -> None:
+        """确定性分差 ≥ TIE_SCORE_GAP → 不需要 LLM 微调。"""
+        nodes = self._nodes()
+        ranked = [
+            {"case_id": "c01", "retrieval_score": 0.90},
+            {"case_id": "c02", "retrieval_score": 0.80},
+            {"case_id": "c03", "retrieval_score": 0.70},
+            {"case_id": "c04", "retrieval_score": 0.50},
+        ]
+        self.assertFalse(nodes._needs_llm_rerank(ranked))
+
+    def test_needs_when_scores_close(self) -> None:
+        """存在相邻分差 < TIE_SCORE_GAP → 需要 LLM 打破平局。"""
+        nodes = self._nodes()
+        ranked = [
+            {"case_id": "c01", "retrieval_score": 0.90},
+            {"case_id": "c02", "retrieval_score": 0.85},
+            {"case_id": "c03", "retrieval_score": 0.84},
+            {"case_id": "c04", "retrieval_score": 0.50},
+        ]
+        self.assertTrue(nodes._needs_llm_rerank(ranked))
+
+    def test_few_candidates_no_llm(self) -> None:
+        """少于 2 个候选直接跳过 LLM 微调。"""
+        nodes = self._nodes()
+        self.assertFalse(nodes._needs_llm_rerank([]))
+        self.assertFalse(nodes._needs_llm_rerank([{"case_id": "c01", "retrieval_score": 0.9}]))

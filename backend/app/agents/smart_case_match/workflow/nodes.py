@@ -22,7 +22,7 @@ from ..llm.llm_service import SmartCaseLlmService
 from ..matching.dimension_profiles import resolve_dimension_profile
 from ..matching.enrichment import enrich_selected_cases
 from ..matching.matching import add_semantic_scores, fuse_scores, normalize_query, structured_recall
-from ..matching.selection import apply_llm_tie_break, select_cases
+from ..matching.selection import TIE_SCORE_GAP, apply_llm_tie_break, select_cases
 from ..matching.semantic_rerank import rerank_semantic_hits
 from . import progress
 
@@ -138,18 +138,26 @@ class SmartCaseGraphNodes:
         }
 
     def rank_and_select(self, state: dict[str, Any]) -> dict[str, Any]:
-        """LLM 近分微调 + 质量门槛 + 多样性选择，固定取相似度最高的 3 个。"""
+        """LLM 近分微调 + 质量门槛 + 多样性选择，固定取相似度最高的 3 个。
+
+        耗时优化：确定性融合分相邻差距足够大（≥ TIE_SCORE_GAP）时，
+        排序已经稳定，跳过 LLM 近分微调（省 8s 级时延）；只有近分梯队内
+        才调用 LLM 打破平局，保证质量不降。
+        """
         started = perf_counter()
         ranked = self._attach_semantic_evidence(state["candidate_cases"], state["query"])
         ordered_case_ids: list[str] = []
         assessments: dict[str, dict[str, Any]] = {}
         rerank_status = "not_available"
-        try:
-            ordered_case_ids, assessments, rerank_status = self.llm_service.rerank(
-                state["query"], ranked, deadline=state.get("deadline_monotonic")
-            )
-        except TypeError:
-            ordered_case_ids, assessments, rerank_status = self.llm_service.rerank(state["query"], ranked)
+        if self._needs_llm_rerank(ranked):
+            try:
+                ordered_case_ids, assessments, rerank_status = self.llm_service.rerank(
+                    state["query"], ranked, deadline=state.get("deadline_monotonic")
+                )
+            except TypeError:
+                ordered_case_ids, assessments, rerank_status = self.llm_service.rerank(state["query"], ranked)
+        else:
+            rerank_status = "skipped_threshold"
         dimension_profile = resolve_dimension_profile(state["query"])
         adjusted = apply_llm_tie_break(ranked, ordered_case_ids, assessments, dimension_profile)
         selected, warnings = select_cases(adjusted, 3, str(state["query"].get("diversity_mode") or "moderate"))
@@ -166,6 +174,29 @@ class SmartCaseGraphNodes:
                 selected_count=len(selected),
             ),
         }
+
+    def _needs_llm_rerank(self, ranked: list[dict[str, Any]]) -> bool:
+        """判断是否需要 LLM 近分微调：近分梯队内才需要。
+
+        参数说明：
+            ranked: 已融合语义分的候选个例列表。
+        返回：
+            True 表示相邻候选分差过小（排序不稳）需要 LLM 打破平局；
+            False 表示确定性分差足够大，可直接按分数排序。
+        """
+        if len(ranked) < 2:
+            return False
+        # 只关心最终可能入选的前 6 名，排名靠后的分差无关紧要。
+        top = sorted(
+            ranked,
+            key=lambda item: float(item.get("retrieval_score") or 0.0),
+            reverse=True,
+        )[:6]
+        scores = [float(item.get("retrieval_score") or 0.0) for item in top]
+        for index in range(len(scores) - 1):
+            if scores[index] - scores[index + 1] < TIE_SCORE_GAP:
+                return True
+        return False
 
     def enrich_cases(self, state: dict[str, Any]) -> dict[str, Any]:
         """为入选个例准备精选正文、历史预警和图片证据。"""
@@ -239,10 +270,10 @@ class SmartCaseGraphNodes:
                 progress.update(
                     state["run_id"],
                     "extract_case_references",
-                    f"已完成 {completed}/{total} 个历史个例提炼",
+                    f"正在提炼第 {completed}/{total} 个相似个例",
                     68 + int(14 * completed / total),
                 )
-        progress.update(state["run_id"], "extract_case_references", "逐个例参考提炼完成", 82)
+        progress.update(state["run_id"], "extract_case_references", "相似个例参考提炼完成", 82)
         warnings = list(state.get("warnings") or [])
         failed = sum(count for status, count in statuses.items() if status not in VALID_REFERENCE_LLM_STATUSES)
         if failed:
@@ -488,7 +519,7 @@ class SmartCaseGraphNodes:
         return result
 
     @staticmethod
-    def _diagnostic_excerpt(content: str, terms: list[str], limit: int = 720) -> str:
+    def _diagnostic_excerpt(content: str, terms: list[str], limit: int = 500) -> str:
         """优先截取包含当前灾种指标的句子，避免简单截断漏掉雨强、阵风或演变信息。"""
         sentences = [value.strip() for value in re.split(r"(?<=[。；！？])", content) if value.strip()]
         matched = [sentence for sentence in sentences if any(term and term in sentence for term in terms)]

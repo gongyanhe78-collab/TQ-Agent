@@ -126,6 +126,8 @@ class Settings:
     agent_max_model_calls: int
     agent_step_timeout_seconds: float
     smart_case_match_deadline_seconds: float
+    smart_case_match_cache_enabled: bool
+    smart_case_match_cache_ttl_seconds: int
     langfuse_public_key: str
     langfuse_secret_key: str
     langfuse_host: str
@@ -246,6 +248,12 @@ class Settings:
             agent_step_timeout_seconds=_env_float("AGENT_STEP_TIMEOUT_SECONDS", 20),
             smart_case_match_deadline_seconds=_env_float(
                 "SMART_CASE_MATCH_DEADLINE_SECONDS", 120.0
+            ),
+            smart_case_match_cache_enabled=_env_bool(
+                "SMART_CASE_MATCH_CACHE_ENABLED", True
+            ),
+            smart_case_match_cache_ttl_seconds=_env_int(
+                "SMART_CASE_MATCH_CACHE_TTL_SECONDS", 21600
             ),
             langfuse_public_key=_env_value("LANGFUSE_PUBLIC_KEY", ""),
             langfuse_secret_key=_env_value("LANGFUSE_SECRET_KEY", ""),

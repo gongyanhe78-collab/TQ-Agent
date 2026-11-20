@@ -90,19 +90,19 @@ class SmartCaseMatchResponse(BaseModel):
 class SmartCaseMatchStructuredReply(BaseModel):
     """相似个例子 Agent 的结构化回复（deepagents response_format 用）。
 
-    让子 Agent 在生成可读研判报告的同时，把工具返回的 structured 字段
+    让子 Agent 只生成一段 ≤500 字的中文研判摘要（不逐条重写 Top3 明细），并把工具返回的 structured 字段
     （matched_cases / forecast_summary / forecast_tips / warnings）原样带回
     给主 Agent，保证前端 top3 卡片与研判面板有结构化数据可渲染。
 
     参数说明：
-        report: 面向用户的中文研判报告（Markdown），含 Top3 匹配理由/参考经验/关键差异/预警建议。
+        report: 面向用户的中文研判摘要（Markdown），≤500 字，概述匹配结论与预警要点；Top3 明细由 matched_cases 结构化字段承载，禁止逐条重写。
         matched_cases: smart_case_match_search 返回的 matched_cases 原样拷贝（最多 3 个）。
         forecast_summary: smart_case_match_search 返回的 forecast_summary 原样拷贝。
         forecast_tips: smart_case_match_search 返回的 forecast_tips 原样拷贝。
         warnings: 匹配过程中的警告信息。
     """
 
-    report: str = Field(default="", max_length=20000, description="面向用户的中文研判报告（Markdown）")
+    report: str = Field(default="", max_length=800, description="面向用户的中文研判摘要（一句话，≤100 字）")
     matched_cases: list[dict[str, Any]] = Field(
         default_factory=list, description="匹配到的历史相似个例列表（最多 3 个，按相似度降序）"
     )

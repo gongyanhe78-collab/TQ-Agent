@@ -89,7 +89,7 @@ class TestQaEvidence(unittest.TestCase):
         """图件应以【I】块进入模型上下文，包含图注与访问地址。"""
         result = _result_with_images()
         blocks = build_context_blocks(result, max_context_chunks=6)
-        image_blocks = [block for block in blocks if block.startswith("【I1】")]
+        image_blocks = [block for block in blocks if block.startswith("【图件】")]
         self.assertEqual(len(image_blocks), 1)
         self.assertIn("所属个例", image_blocks[0])
         self.assertIn("图1 山西省最高气温分布", image_blocks[0])
@@ -133,7 +133,7 @@ class TestQaEvidence(unittest.TestCase):
         """确定性结构化事实应注入命中个例总数，禁止模型自由推断。"""
         result = _result_with_images(case_count=6)
         prompt = build_system_prompt(result, max_context_chunks=6)
-        self.assertIn("本次命中 6 个候选个例（编号见下方证据块）", prompt)
+        self.assertIn("本次命中 6 个候选个例（详见下方证据块）", prompt)
         self.assertIn("回答中的灾害次数/个例总数必须等于 6", prompt)
         # 修复：不再把 P1~Pn 范围字样暴露给模型，避免模型照抄成无意义列举。
         self.assertNotIn("P1~P6", prompt)
@@ -141,25 +141,27 @@ class TestQaEvidence(unittest.TestCase):
         self.assertNotIn("可用引用编号只有", prompt)
 
     def test_system_prompt_forbids_label_enumeration(self):
-        """系统提示词必须禁止单独罗列/枚举引用编号（方案 B）。"""
+        """系统提示词必须禁止输出任何引用编号（去编号输出）。"""
         result = _result_with_images(case_count=6)
         prompt = build_system_prompt(result, max_context_chunks=6)
-        self.assertIn("禁止单独罗列或枚举引用编号", prompt)
+        self.assertIn("禁止出现任何引用编号", prompt)
         self.assertIn("列举多个个例时必须给出个例名称或日期", prompt)
 
     def test_system_prompt_no_citation_enumeration_line(self):
-        """1a：系统提示词不得再给“可用引用编号只有…”枚举示范，改为指向证据块。"""
+        """去编号输出：提示词不得出现编号枚举示范，也不得要求模型抄编号。"""
         result = _result_with_images(case_count=6)
         prompt = build_system_prompt(result, max_context_chunks=6)
         self.assertNotIn("可用引用编号只有", prompt)
         self.assertNotIn("P1、P2、P3、P4", prompt)
-        self.assertIn("引用编号已在各证据块开头标注", prompt)
+        self.assertNotIn("引用编号已在各证据块开头标注", prompt)
+        self.assertIn("证据块已按类型标注", prompt)
+        self.assertIn("禁止出现任何引用编号", prompt)
 
     def test_context_blocks_hide_case_code_show_title_and_date(self):
         """方案A：上下文块不再暴露 case_code，个例以标题+实际发生日期呈现。"""
         result = _result_with_images(case_count=1, image_count=0)
         blocks = build_context_blocks(result, max_context_chunks=6)
-        p_block = next(block for block in blocks if block.startswith("【P1】"))
+        p_block = next(block for block in blocks if block.startswith("【候选个例】"))
         self.assertNotIn("个例编号", p_block)
         self.assertNotIn("2025-07-01", p_block)
         self.assertIn("标题：7月灾害过程1", p_block)
@@ -181,16 +183,15 @@ class TestQaEvidence(unittest.TestCase):
         """命中数不超过上限时全部展示（13 个 -> 13 个 P 块，无截断提示）。"""
         result = _result_with_many_cases(13)
         blocks = build_context_blocks(result, max_context_chunks=6)
-        p_blocks = [block for block in blocks if block.startswith("【P")]
+        p_blocks = [block for block in blocks if block.startswith("【候选个例】")]
         self.assertEqual(len(p_blocks), 13)
-        self.assertTrue(any(block.startswith("【P13】") for block in blocks))
         self.assertFalse(any(block.startswith("【提示】") for block in blocks))
 
     def test_context_blocks_truncate_above_cap_with_warning(self):
         """命中数超过上限时展示前 N 个并追加截断提示（20 个 -> 15 个 + 提示）。"""
         result = _result_with_many_cases(20)
         blocks = build_context_blocks(result, max_context_chunks=6)
-        p_blocks = [block for block in blocks if block.startswith("【P")]
+        p_blocks = [block for block in blocks if block.startswith("【候选个例】")]
         self.assertEqual(len(p_blocks), MAX_CASES_IN_CONTEXT)
         hint = next(block for block in blocks if block.startswith("【提示】"))
         self.assertIn("共命中 20 个候选个例", hint)
@@ -216,6 +217,30 @@ class TestQaEvidence(unittest.TestCase):
         self.assertIn("另有 5 个未展示", facts)
         self.assertIn("必须等于 20", facts)
 
+
+
+    def test_context_blocks_no_citation_numbers(self):
+        """去编号输出：证据块前缀不得出现 P/C/R/I 编号标记。"""
+        result = _result_with_many_cases(6)
+        blocks = build_context_blocks(result, max_context_chunks=6)
+        for block in blocks:
+            self.assertNotRegex(block, r"【[RPIC]\d+】")
+            self.assertNotRegex(block, r"【[RPIC]】")
+        self.assertTrue(any(b.startswith("【候选个例】") for b in blocks))
+
+    def test_citations_supported_accepts_answer_without_numbers(self):
+        """去编号输出：回答正文无编号时引用校验直接通过。"""
+        result = _result_with_images()
+        citations = build_citations(result, max_context_chunks=6)
+        self.assertTrue(citations_supported("2025年7月21日北部暴雨过程最大降水 303mm。", citations))
+
+    def test_citations_supported_rejects_unknown_number(self):
+        """回答仍输出编号时必须都在本次证据范围内，否则判定不合法。"""
+        result = _result_with_images(case_count=1, image_count=0)
+        citations = build_citations(result, max_context_chunks=6)
+        # 只有 P1 在范围内，C1 不在 → 不合法
+        self.assertFalse(citations_supported("引用 [C1]。", citations))
+        self.assertTrue(citations_supported("引用 [P1]。", citations))
 
 class TestSystemPromptForbidsReasoning(unittest.TestCase):
     """系统提示词必须禁止把思考过程/自我修正写进回答。"""

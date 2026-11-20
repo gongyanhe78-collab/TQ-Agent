@@ -339,6 +339,8 @@ class TestChineseTodoPrompt(unittest.TestCase):
         self.assertIn("必须用中文直接给出用户要的结论", _PRODUCTION_SYSTEM_PROMPT)
         self.assertIn("禁止在最终回答中输出思考过程、英文叙述", _PRODUCTION_SYSTEM_PROMPT)
         self.assertIn("JSON 回显", _PRODUCTION_SYSTEM_PROMPT)
+        # 去编号输出：主 Agent 最终回答不得出现 P/C/R/I 编号。
+        self.assertIn("禁止在最终回答中出现任何引用编号", _PRODUCTION_SYSTEM_PROMPT)
 
     def test_custom_todo_prompt_is_chinese(self) -> None:
         """中文 write_todos 提示应替换 langchain 英文默认提示。"""

@@ -35,6 +35,7 @@ from app.agents.supervisor.dispatch import (
 )
 from app.agents.supervisor.evidence import judge_evidence_sufficient
 from app.agents.supervisor.state import AgentState
+from app.agents.harness.progress_bridge import reset_progress_sink, set_progress_sink
 from app.agents.harness.stream_model_middleware import stream_emit
 from app.agents.harness.cancellation import CancelledByClientError, cancellation_scope
 from app.core.langfuse import (
@@ -1730,23 +1731,42 @@ class SupervisorAgent:
         if on_event is not None:
             event_handler = AgentEventCallbackHandler(on_event)
             callbacks.append(event_handler)
-        if not callbacks:
-            # 未启用 A 路线且非流式：保持原有调用方式（LangGraph 自动生成 callback）。
-            with stream_emit(on_delta):
-                with cancellation_scope(cancel_event):
-                    result = self.deep_agent.invoke(
-                        {"messages": [HumanMessage(content=task_text)]}
-                    )
-        else:
-            with a_route_scope():
+        # 进度桥接：把节点级进度快照翻译成 progress 事件实时推 SSE。
+        # smart_case_match_search 工具在同一线程读取该回调并透传，让前端
+        # 能看到"正在提炼第 2/3 个相似个例"等细粒度阶段；非流式时静默。
+        def progress_emit(snapshot: dict[str, Any]) -> None:
+            if on_event is None:
+                return
+            on_event({
+                "type": "progress",
+                "status": "running",
+                "agent": "smart_case_match_agent",
+                "node": str(snapshot.get("node") or ""),
+                "message": str(snapshot.get("message") or ""),
+                "percentage": int(snapshot.get("percentage") or 0),
+            })
+
+        sink_token = set_progress_sink(progress_emit if on_event is not None else None)
+        try:
+            if not callbacks:
+                # 未启用 A 路线且非流式：保持原有调用方式（LangGraph 自动生成 callback）。
                 with stream_emit(on_delta):
                     with cancellation_scope(cancel_event):
                         result = self.deep_agent.invoke(
-                            {"messages": [HumanMessage(content=task_text)]},
-                            config={"callbacks": callbacks},
+                            {"messages": [HumanMessage(content=task_text)]}
                         )
-            # 主动冲刷，让 deep 图内的 span 尽快导出可见。
-            flush_langfuse()
+            else:
+                with a_route_scope():
+                    with stream_emit(on_delta):
+                        with cancellation_scope(cancel_event):
+                            result = self.deep_agent.invoke(
+                                {"messages": [HumanMessage(content=task_text)]},
+                                config={"callbacks": callbacks},
+                            )
+                # 主动冲刷，让 deep 图内的 span 尽快导出可见。
+                flush_langfuse()
+        finally:
+            reset_progress_sink(sink_token)
         if event_handler is not None:
             return {**result, "agent_events": event_handler.events}
         return result
@@ -2730,7 +2750,7 @@ def _final_answer_too_weak(answer: str, result: Any) -> bool:
 
 
 def _answer_has_evidence_refs(text: str, result: Any) -> bool:
-    """检查回答是否引用了证据（数值 / [Px] 引用标记 / 个例标题或编号）。
+    """检查回答是否引用了证据（数值 / 个例标题或编号）。
 
     参数说明：
         text: 主 Agent 最终回答文本。
@@ -2738,9 +2758,9 @@ def _answer_has_evidence_refs(text: str, result: Any) -> bool:
     返回：
         True 表示回答包含至少一种证据引用。
     """
+    # 去编号输出：不再依赖 [Px] 引用标记（模型被禁止输出编号），
+    # 数值（含日期）与个例标题/编号任一命中即视为有依据。
     if re.search(r"\d", text):
-        return True
-    if "[P" in text or "【P" in text:
         return True
     for case in result.cases:
         if case.title and case.title in text:
