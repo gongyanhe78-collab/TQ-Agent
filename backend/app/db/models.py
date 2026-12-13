@@ -295,6 +295,38 @@ class MessageIssueReport(Base):
 
 
 
+
+
+class PromptTemplate(Base):
+    """Prompt 版本库：每个 name 可有多版本，同时只启用一个版本（可 A/B）。
+
+    参数说明：
+        name: 模板名（如 supervisor.main / subagent.pg / intent.route）。
+        version: 版本号（从 1 递增，name+version 唯一）。
+        content: 模板正文（可含 {placeholder} 占位符）。
+        params: 渲染变量示例/默认值。
+        enabled: 当前启用版本标记（每个 name 同时只有一个）。
+        ab_split: A/B 时 B 版流量比例（0~1），NULL 表示全量 A。
+        created_by: 创建者用户编号（可为空）。
+    """
+
+    __tablename__ = "prompt_templates"
+    __table_args__ = (
+        UniqueConstraint("name", "version", name="uq_prompt_name_version"),
+        Index("idx_prompt_name_enabled", "name", "enabled"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(128), index=True)
+    version: Mapped[int] = mapped_column(Integer)
+    content: Mapped[str] = mapped_column(Text)
+    params: Mapped[dict[str, Any]] = mapped_column(json_type(), default=dict)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    ab_split: Mapped[float | None] = mapped_column(Float, nullable=True)
+    created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
 class AuditLog(Base):
     """关键操作审计日志：登录/登出/注册/角色变更/记忆治理等。
 

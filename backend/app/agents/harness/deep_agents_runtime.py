@@ -459,6 +459,7 @@ def build_production_agent(
     retriever: MilvusHybridRetriever | None = None,
     embedding_client: DashScopeEmbeddingClient | None = None,
     reranker: DashScopeRerankClient | None = None,
+    prompt_resolver: Any | None = None,
 ) -> Any:
     """创建生产级 Deep Agents 主 Agent（plan + 子 Agent 委派 + LangGraph 状态机图）。
 
@@ -468,6 +469,8 @@ def build_production_agent(
         tools: langchain tools；为空时自动注册白名单工具。
         retriever/embedding_client/reranker: 进程级共享客户端，避免重复建连；
             为空时在 build_runtime_tools 内按需新建。
+        prompt_resolver: 可选 PromptRegistry；提供 get_prompt(name)，用于从版本库
+            解析主 Supervisor 提示词，缺失/禁用时回退内置常量。
     返回：
         deepagents 编译后的 CompiledStateGraph；调用 agent.invoke({"messages": [...]})。
         主 Agent 自带 TodoListMiddleware（write_todos 计划工具）与 3 个隔离子 Agent。
@@ -500,6 +503,15 @@ def build_production_agent(
     # 主 Agent 直接工具不暴露 smart_case_match_search（只作为子 Agent 白名单工具），
     # 避免相似个例匹配这类长管线被主 Agent 当成普通工具直接调用而绕过子 Agent 上下文。
     main_tools = [item for item in runtime_tools if item.name != "smart_case_match_search"]
+    # 阶段7：主提示词优先从 Prompt 版本库解析（缺失/禁用时回退内置常量）。
+    main_system_prompt = _PRODUCTION_SYSTEM_PROMPT
+    if prompt_resolver is not None:
+        try:
+            registered = prompt_resolver.get_prompt("supervisor.main")
+        except Exception:  # noqa: BLE001 - 版本库异常回退内置提示词
+            registered = None
+        if registered is not None:
+            main_system_prompt = str(registered.get("content") or _PRODUCTION_SYSTEM_PROMPT)
     return create_deep_agent(
         model=main_chat_model,
         tools=main_tools,
@@ -514,7 +526,7 @@ def build_production_agent(
         # 消除"委派结果已到手仍连续规划/查库"的收尾绕圈（P1 实测约 32s）。
         DelegationTailGuardMiddleware(),],
         subagents=subagents,
-        system_prompt=_PRODUCTION_SYSTEM_PROMPT,
+        system_prompt=main_system_prompt,
         name="risk_supervisor_deep_agent",
     )
 
