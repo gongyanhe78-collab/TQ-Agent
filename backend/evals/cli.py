@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -243,11 +244,15 @@ def main() -> int:
             return 2
 
     # 组装执行器：离线夹具或真实模型。
+    case_timeout_seconds = float(
+        os.getenv("EVAL_CASE_TIMEOUT_SECONDS", "") or 300.0
+    )
     if args.offline:
         harness = EvaluationHarness(
             offline_fixture_runner,
             git_commit=_git_commit(),
             real_model=False,
+            case_timeout_seconds=case_timeout_seconds,
         )
     else:
         from app.services.container import build_container
@@ -258,6 +263,7 @@ def main() -> int:
             _real_runner_factory(container, eval_user_id),
             git_commit=_git_commit(),
             real_model=True,
+            case_timeout_seconds=case_timeout_seconds,
         )
 
     report = harness.run(
@@ -296,3 +302,5 @@ def _git_commit() -> str:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+

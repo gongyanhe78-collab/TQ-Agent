@@ -18,5 +18,5 @@
     "supervisor_model": "qwen3.8-flash",
     "temperature": 0.1
   },
-  "dataset_sha256": "4760405c5a582ba8fbd6a9e2ccf362d320a3fb7de05cbd671da5a6840d96f0c2"
+  "dataset_sha256": "a11c79d0dce7fb951b6f2224a4e6b67d40ea70905f1c383acb12e68f40fccd52"
 }

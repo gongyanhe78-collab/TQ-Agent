@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import threading
 from datetime import datetime, timezone
 from typing import Any
 
@@ -142,10 +143,20 @@ class EvaluationHarness:
         *,
         git_commit: str = "unknown",
         real_model: bool = False,
+        case_timeout_seconds: float = 300.0,
     ) -> None:
+        """初始化评测执行器。
+
+        参数说明：
+            case_runner: 单例执行器（真实模式内部调用 Supervisor.answer）。
+            git_commit: 运行版本标识。
+            real_model: 是否真实模型运行。
+            case_timeout_seconds: 单例墙钟超时（秒），防止个别模型调用挂起拖垮整轮评测。
+        """
         self.case_runner = case_runner
         self.git_commit = git_commit
         self.real_model = real_model
+        self.case_timeout_seconds = case_timeout_seconds
 
     def _run_one(
         self,
@@ -160,10 +171,40 @@ class EvaluationHarness:
         返回：
             规范化后的单例结果（真实模型返回字典时做快照转换）。
         """
-        raw = self.case_runner(case, seed)
+        raw = self._run_with_timeout(case, seed)
         if isinstance(raw, EvaluationCaseResult):
             return raw
         return _snapshot_result(case, dict(raw))
+
+    def _run_with_timeout(self, case: GoldenCase, seed: int) -> EvaluationCaseResult | dict[str, Any]:
+        """带单例墙钟超时执行样例；超时后返回 timeout 标记结果，不阻塞整轮评测。
+
+        参数说明：
+            case: 黄金样例。
+            seed: 确定性种子。
+        返回：
+            执行结果（dict）或超时标记结果；执行器异常原样抛出。
+        """
+        timeout = self.case_timeout_seconds
+        if timeout <= 0:
+            return self.case_runner(case, seed)
+        holder: dict[str, Any] = {}
+
+        def _run() -> None:
+            """在 daemon 线程内执行样例执行器，超时不阻塞进程退出。"""
+            try:
+                holder["raw"] = self.case_runner(case, seed)
+            except Exception as exc:  # noqa: BLE001 - 异常在 join 后统一抛出
+                holder["error"] = exc
+
+        worker = threading.Thread(target=_run, name="eval-case-timeout", daemon=True)
+        worker.start()
+        worker.join(timeout=timeout)
+        if worker.is_alive():
+            return {"error": "timeout", "latency_ms": int(timeout * 1000)}
+        if "error" in holder:
+            raise holder["error"]
+        return holder["raw"]
 
     def run(
         self,
@@ -212,3 +253,5 @@ class EvaluationHarness:
             summary=_summarize(results),
             results=results,
         )
+
+
