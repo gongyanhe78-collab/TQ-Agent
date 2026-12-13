@@ -6,7 +6,6 @@ import uuid
 from typing import Any
 
 from datetime import date
-from typing import Any
 
 from app.agents.protocol import ResultMessage, TaskMessage
 from app.services.query.models import MetricFilter, QueryFilters

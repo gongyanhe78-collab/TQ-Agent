@@ -89,7 +89,7 @@ class TestBuildPdf(unittest.TestCase):
         try:
             rows = client.query(
                 collection_name="chunk_embedding",
-                filter=f'case_code like "2025-06-%"',
+                filter='case_code like "2025-06-%"',
                 output_fields=["chunk_id", "case_code", "title"],
                 limit=1000,
             )

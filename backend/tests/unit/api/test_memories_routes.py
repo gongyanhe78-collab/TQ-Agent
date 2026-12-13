@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import sys
 import unittest
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 

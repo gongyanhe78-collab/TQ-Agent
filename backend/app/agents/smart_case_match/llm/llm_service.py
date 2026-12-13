@@ -17,19 +17,15 @@ from typing import Any
 from pydantic import BaseModel, ValidationError
 
 from ..matching.dimension_profiles import (
-    all_supported_metrics,
     legacy_dimension_scores,
     resolve_dimension_profile,
     terminology_profile_context,
 )
-from ..matching.query_taxonomy import STANDARD_AREA_TYPES, STANDARD_DISASTER_TYPES
 from .llm_schemas import (
     VALID_REFERENCE_SOURCES,
     CandidateRerankOutput,
     CaseReferenceOutput,
     ForecastSynthesisOutput,
-    NaturalQueryOutput,
-    normalize_legacy_enum_items,
 )
 from .text_quality import (
     build_action_tip,

@@ -9,7 +9,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
 from app.agents.smart_case_match.infrastructure.data_store import PgMilvusDataStore
-from app.core.config import Settings
 
 from .fakes import FakeDataStore
 from .fixtures import build_cases, build_chunks

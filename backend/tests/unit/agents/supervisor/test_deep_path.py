@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import unittest
-from datetime import date
 from unittest.mock import MagicMock
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -17,7 +16,7 @@ from app.agents.supervisor.agent import (
     _needs_deep_agent,
 )
 from app.core.config import Settings
-from app.services.query.models import CaseEvidence, MetricEvidence, QueryFilters, RetrievalResult
+from app.services.query.models import CaseEvidence, QueryFilters, RetrievalResult
 
 
 def _deep_executed_messages(final: AIMessage) -> list:
@@ -330,7 +329,6 @@ class TestDeepHelpers(unittest.TestCase):
     def test_compose_deep_task_lists_many_cases_with_note(self) -> None:
         """超过展示上限的预检个例应给出“另有 N 个未列出”提示，避免主 Agent 漏看。"""
         from app.agents.supervisor.state import AgentState
-        from app.services.query.models import CaseEvidence
         from app.services.query.qa_evidence import MAX_CASES_IN_CONTEXT
         cases = [
             CaseEvidence(
@@ -506,7 +504,6 @@ class TestDeepHelpers(unittest.TestCase):
     def test_compose_deep_task_cross_turn_hard_whitelist(self) -> None:
         """跨轮指代时任务文本应以记忆白名单为唯一事实来源，不再输出 prepass 宽泛列表。"""
         from app.agents.supervisor.state import AgentState
-        from app.services.query.models import CaseEvidence
         state = AgentState(
             question="q",
             slots={
@@ -533,7 +530,6 @@ class TestDeepHelpers(unittest.TestCase):
     def test_compose_deep_task_cross_turn_without_memory_falls_back(self) -> None:
         """跨轮指代但无记忆白名单时回退原逻辑（prepass 白名单仍输出）。"""
         from app.agents.supervisor.state import AgentState
-        from app.services.query.models import CaseEvidence
         state = AgentState(
             question="q",
             slots={"cross_turn_ref": True, "memory_case_refs": []},
@@ -851,8 +847,6 @@ class TestDeepRunPath(unittest.TestCase):
 
     def test_task_echo_is_rejected_and_falls_back_to_synthesize(self) -> None:
         """模型把委派任务文本原样返回时应视为未回答，走证据约束合成。"""
-        from app.agents.supervisor.state import AgentState
-        from app.services.query.models import CountEvidence, CountGroup
 
         deep_agent = MagicMock()
         supervisor, qa = _build_supervisor(deep_agent=deep_agent, pg_result=self._pg_result())
@@ -973,7 +967,7 @@ class TestDeepRunPath(unittest.TestCase):
     def test_cross_turn_narrows_evidence_to_whitelist(self) -> None:
         """跨轮指代时 fast/prepass 证据包收窄到记忆白名单内个例（2.19 不进合成）。"""
         from app.services.query.models import (
-            CaseEvidence, ChunkEvidence, ImageEvidence, RetrievalResult,
+            ChunkEvidence, ImageEvidence, RetrievalResult,
         )
         deep_agent = MagicMock()
         deep_agent.invoke.return_value = {"messages": [AIMessage(content="分析完成。")]}

@@ -12,7 +12,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from sqlalchemy import create_engine, event
 
 from app.db.base import Base
-from app.db.models import ChatSession, Message, User
 from app.db.repositories import AuthRepository
 from app.db.session_repository import SqlAlchemySessionStore
 from app.repositories.memory_repository import MemoryRepository

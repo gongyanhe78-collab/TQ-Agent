@@ -21,7 +21,7 @@ from app.agents.harness.deep_agents_runtime import (
     _trim_scm_result_for_agent,
     build_runtime_tools,
 )
-from app.agents.harness.progress_bridge import get_progress_sink, reset_progress_sink, set_progress_sink
+from app.agents.harness.progress_bridge import reset_progress_sink, set_progress_sink
 from app.core.config import Settings
 
 

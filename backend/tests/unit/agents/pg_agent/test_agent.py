@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
 from app.agents.pg_agent.agent import PGAgent
-from app.agents.protocol import ResultMessage, SubAgentStatus, TaskMessage
+from app.agents.protocol import SubAgentStatus, TaskMessage
 from app.core.config import Settings
 
 

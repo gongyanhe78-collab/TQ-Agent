@@ -9,7 +9,7 @@ from app.agents.pg_agent.strategies import (
     complete_slots,
     pick_rewrite_strategy,
 )
-from app.services.query.models import MetricFilter, QueryFilters
+from app.services.query.models import QueryFilters
 
 
 class TestCompleteSlots(unittest.TestCase):

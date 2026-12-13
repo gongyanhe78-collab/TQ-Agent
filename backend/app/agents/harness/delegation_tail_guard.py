@@ -90,8 +90,8 @@ class DelegationTailGuardMiddleware(AgentMiddleware[Any, Any, Any]):
         # 规则 A：write_todos 整个任务只允许一次（计划建立后禁止再规划）。
         if name == "write_todos" and _count_tool_calls(messages, "write_todos") > 1:
             return True, (
-                f"检测到你已调用过 write_todos（计划已建立），禁止再次规划。"
-                f"请直接基于已有证据给出最终回答，不要再调用 write_todos。"
+                "检测到你已调用过 write_todos（计划已建立），禁止再次规划。"
+                "请直接基于已有证据给出最终回答，不要再调用 write_todos。"
             )
         # 规则 B：子 Agent 委派已返回后，禁止做与委派无关的检索。
         if (
