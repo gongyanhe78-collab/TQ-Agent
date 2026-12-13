@@ -20,6 +20,43 @@ from app.core.config import Settings
 from app.services.query.models import CaseEvidence, MetricEvidence, QueryFilters, RetrievalResult
 
 
+def _deep_executed_messages(final: AIMessage) -> list:
+    """构造"图内确有执行"的消息序列（write_todos 计划 + task 委派 + 工具证据 + 最终回答）。
+
+    用途：既有"Deep 回答采纳/回退"用例原本只用单条裸 AIMessage 模拟图输出；
+    方案 B 零执行兜底上线后，无工具调用的裸回答会被视为不可信而拦截，
+    因此这些用例需带上真实的执行消息前缀，保持原断言意图不变。
+
+    参数说明：
+        final: 主 Agent 最终回答 AIMessage。
+    返回：
+        模拟 graph.invoke() 返回的完整消息列表。
+    """
+    return [
+        AIMessage(
+            content="",
+            tool_calls=[{
+                "name": "write_todos",
+                "args": {"todos": [{"status": "in_progress", "content": "加载证据"}]},
+                "id": "p",
+            }],
+        ),
+        AIMessage(
+            content="",
+            tool_calls=[{
+                "name": "task",
+                "args": {"subagent_type": "pg_agent", "description": "加载个例证据"},
+                "id": "t",
+            }],
+        ),
+        ToolMessage(
+            content=json.dumps({"cases": [_case_dict()]}, ensure_ascii=False),
+            tool_call_id="t",
+        ),
+        final,
+    ]
+
+
 def _settings() -> Settings:
     """构造测试配置。"""
     return Settings.from_env()
@@ -795,9 +832,9 @@ class TestDeepRunPath(unittest.TestCase):
         """M4/B-2：Deep 图 final_answer 未通过校验时保留原文并追加 warning，不丢弃。"""
         deep_agent = MagicMock()
         # 回答里 999mm 既不在证据也不在问题里 → 严格校验失败（route=hybrid）。
-        deep_agent.invoke.return_value = {"messages": [
+        deep_agent.invoke.return_value = {"messages": _deep_executed_messages(
             AIMessage(content="最大降水量 999mm，需防范山洪 [P1]"),
-        ]}
+        )}
         supervisor, qa = _build_supervisor(deep_agent=deep_agent, pg_result=self._pg_result())
         tracker = BudgetTracker(_budget())
         slots = dict(self._count_slots())
@@ -916,9 +953,9 @@ class TestDeepRunPath(unittest.TestCase):
     def test_similar_cases_deep_answer_with_scores_is_adopted(self) -> None:
         """B-1：similar_cases 路由下 Deep 回答含证据外的相似度分数仍被采纳。"""
         deep_agent = MagicMock()
-        deep_agent.invoke.return_value = {"messages": [
+        deep_agent.invoke.return_value = {"messages": _deep_executed_messages(
             AIMessage(content="本次晋南暴雨与 2025 年 7 月暴雨过程相似度 85%。"),
-        ]}
+        )}
         supervisor, _qa = _build_supervisor(deep_agent=deep_agent, pg_result=self._pg_result())
         tracker = BudgetTracker(_budget())
 
@@ -984,7 +1021,9 @@ class TestDeepRunPath(unittest.TestCase):
         """P1-2：主 Agent 最后回答过短且无任何证据引用时，回退证据约束合成。"""
         deep_agent = MagicMock()
         # "已完成" 短且无数字/引用标记/标题，属于敷衍回答，不应直接透传。
-        deep_agent.invoke.return_value = {"messages": [AIMessage(content="已完成")]}
+        deep_agent.invoke.return_value = {"messages": _deep_executed_messages(
+            AIMessage(content="已完成"),
+        )}
         supervisor, qa = _build_supervisor(deep_agent=deep_agent, pg_result=self._pg_result())
         tracker = BudgetTracker(_budget())
         slots = dict(self._count_slots())
@@ -1003,7 +1042,9 @@ class TestDeepRunPath(unittest.TestCase):
         """P1-2：相似个例路由跳过过弱兜底（B-1），短回答仍保留。"""
         deep_agent = MagicMock()
         deep_agent.invoke.return_value = {
-            "messages": [AIMessage(content="参考历史相似个例，注意防范强降水引发的地质灾害")],
+            "messages": _deep_executed_messages(
+                AIMessage(content="参考历史相似个例，注意防范强降水引发的地质灾害"),
+            ),
         }
         supervisor, qa = _build_supervisor(deep_agent=deep_agent, pg_result=self._pg_result())
         tracker = BudgetTracker(_budget())

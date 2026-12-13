@@ -22,8 +22,14 @@ router = APIRouter(prefix="/api/query", tags=["query"])
 
 
 @router.post("")
-def answer_query(payload: QueryRequest, request: Request, user: CurrentUserDep) -> dict[str, Any]:
+async def answer_query(payload: QueryRequest, request: Request, user: CurrentUserDep) -> dict[str, Any]:
     """执行一次非流式证据约束问答（Supervisor 主 Agent 调度）。
+
+    说明：
+        async + asyncio.to_thread：supervisor.answer 为同步阻塞调用（内部含
+        requests 模型请求），放入工作线程执行避免阻塞事件循环；asyncio.to_thread
+        会把当前上下文（middleware 设置的 request_id、Langfuse observation 上下文）
+        拷贝到工作线程，保证埋点 request_id 贯穿与 span 父子关系可靠。
 
     参数说明：
         payload: 用户问题、候选数量与可选结构化过滤。
@@ -36,7 +42,8 @@ def answer_query(payload: QueryRequest, request: Request, user: CurrentUserDep) 
     )
     filters = payload.filters.to_domain() if payload.filters else None
     request_id = getattr(request.state, "request_id", "") or ""
-    return container.supervisor.answer(
+    return await asyncio.to_thread(
+        container.supervisor.answer,
         payload.question,
         filters=filters,
         top_k=payload.top_k,

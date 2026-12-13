@@ -53,6 +53,17 @@ _ANALYSIS_ACTION_TERMS = (
     "分析", "预警", "预报", "预判", "研判", "建议", "注意",
     "参考", "怎么办", "防范", "应对", "评估",
 )
+# 具体月日锚点：如“1月3号/3月25日/2025年3月1日”。组合规则命中时，
+# 若含日期锚点且无即时性词，视为指代库内已知过程（如上一轮列出的
+# “1-3 日雨雪天气过程”），不应判为相似个例匹配。
+_DATE_ANCHOR_RE = re.compile(r"(?:20\d{2}年)?\d{1,2}月\d{1,2}[号日]")
+# 即时性词：当前过程描述信号（与 _CURRENT_EVENT_TERMS 部分重叠，但刻意不含
+# “实况/过程描述”——这些词也可能用于描述历史过程的实况，不能代表“正在发生”）。
+_IMMEDIACY_TERMS = (
+    "昨日", "昨夜", "今日", "今晨", "夜间", "白天",
+    "凌晨", "出现了", "目前", "当前", "新过程",
+)
+
 # 比较/多目标语义触发词：命中后把问题拆成多个目标（如“1月与7月比”）。
 _COMPARISON_TERMS = ("有什么不同", "有何不同", "差别", "区别", "不同", "对比", "比较")
 # “跟…比”模式：跟 + 短句（不含句读） + 比，如“跟7月的灾害次数比”。
@@ -111,7 +122,16 @@ def _is_similar_case_intent(text: str, count_question: bool) -> bool:
         return False
     has_event = any(term in text for term in _CURRENT_EVENT_TERMS)
     has_action = any(term in text for term in _ANALYSIS_ACTION_TERMS)
-    return has_event and has_action
+    if not (has_event and has_action):
+        return False
+    # P2（2026-11-23 修复）：组合规则命中时，若问题含具体月日锚点
+    # （如“1月3号/3月25日”）且无即时性词（昨日/今日/出现了等），说明指代的是
+    # 库内已知过程（如上一轮列出的“1-3 日雨雪天气过程”），不应判为相似个例匹配；
+    # 真正的“当前灾害实况”描述通常带即时性词，不受影响。
+    has_immediacy = any(term in text for term in _IMMEDIACY_TERMS)
+    if not has_immediacy and _DATE_ANCHOR_RE.search(text):
+        return False
+    return True
 
 
 def has_explicit_similar_semantics(text: str) -> bool:

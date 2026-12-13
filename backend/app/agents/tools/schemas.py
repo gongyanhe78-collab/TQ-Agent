@@ -174,7 +174,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "空列表表示不按该维度过滤（统计全部）；禁止自行枚举。"
         "参数 case_ids 为个例白名单：非空时忽略日期/灾种等条件，只按白名单返回；"
         "跨轮指代场景（用户指代上一轮个例）必须使用。"
-        "返回 cases 列表，每条含 metrics（value/min/max/location/occurred_on/stat_count）。"
+        "返回的每个个例(case)含 warnings 预警列表（issue_time/warning_type/level/area_text/content/phase），"
+        "查询“预警/预警是否准确/灾前灾后预警”时必须用 pg_find_cases 加载目标个例后再回答。"
     ),
     "milvus_search_chunks": (
         "在文本块向量库中做稠密+稀疏混合检索（RRF 融合 + rerank）。"

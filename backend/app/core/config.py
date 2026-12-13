@@ -99,6 +99,7 @@ class Settings:
     object_access_key: str
     object_secret_key: str
     object_secure: bool
+    object_region: str
     object_public_endpoint: str
     object_public_secure: bool
     object_presign_expiry_seconds: int
@@ -192,6 +193,7 @@ class Settings:
             object_access_key=_env_value("MINIO_ACCESS_KEY", "risk_minio"),
             object_secret_key=_env_value("MINIO_SECRET_KEY", "risk_minio_secret"),
             object_secure=_env_bool("MINIO_SECURE", False),
+            object_region=_env_value("MINIO_REGION", "us-east-1"),
             object_public_endpoint=_env_value("MINIO_PUBLIC_ENDPOINT", "").strip()
             or _env_value("MINIO_ENDPOINT", "localhost:9000"),
             object_public_secure=_env_bool("MINIO_PUBLIC_SECURE", False),

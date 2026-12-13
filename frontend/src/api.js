@@ -365,3 +365,72 @@ export const streamQuery = async (payload, handlers = {}, options = {}) => {
     if (externalSignal) externalSignal.removeEventListener("abort", abortFromExternal);
   }
 };
+
+// ---------- 综合分析主页（/api/dashboard） ----------
+// 所有接口统一走 authFetch（带 Bearer 与 401 刷新重试）。
+
+export const fetchDashboardOverview = async () => {
+  return authFetch("/dashboard/overview");
+};
+
+export const fetchRegionHeat = async () => {
+  return authFetch("/dashboard/region-heat");
+};
+
+export const fetchExtremes = async () => {
+  return authFetch("/dashboard/extremes");
+};
+
+export const fetchRegionMatrix = async () => {
+  return authFetch("/dashboard/region-matrix");
+};
+
+export const fetchWarningOverview = async (month) => {
+  return authFetch(`/dashboard/warnings/overview?month=${encodeURIComponent(month)}`);
+};
+
+export const fetchWarningHeatmap = async (month) => {
+  return authFetch(`/dashboard/warnings/heatmap?month=${encodeURIComponent(month)}`);
+};
+
+export const fetchWarningDetail = async (month, page = 1, pageSize = 20) => {
+  return authFetch(
+    `/dashboard/warnings/detail?month=${encodeURIComponent(month)}&page=${page}&page_size=${pageSize}`
+  );
+};
+
+export const fetchWarningTrend = async () => {
+  return authFetch("/dashboard/warnings/trend");
+};
+
+export const fetchTimeline = async () => {
+  return authFetch("/dashboard/timeline");
+};
+
+export const fetchGallery = async (month = null, limit = 60) => {
+  const query = month ? `?month=${encodeURIComponent(month)}&limit=${limit}` : `?limit=${limit}`;
+  return authFetch(`/dashboard/gallery${query}`);
+};
+
+export const createMonthlyReport = async (month) => {
+  return authFetch(`/dashboard/monthly-report?month=${encodeURIComponent(month)}`, {
+    method: "POST",
+  });
+};
+
+// 下载后端生成的文件（带登录态）：先取 Blob 再触发浏览器下载。
+export const downloadDashboardFile = async (downloadPath) => {
+  // 后端返回的 url 已含 /api 前缀（如 /api/dashboard/monthly-report/x.pdf），
+  // authFetch 内部会再拼接 /api，这里先去掉前缀避免 /api/api 双重路径。
+  const fetchPath = String(downloadPath || "").replace(/^\/api/, "");
+  const blob = await authFetch(fetchPath, { blob: true });
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = objectUrl;
+  link.download = String(downloadPath || "download").split("/").pop() || "download.pdf";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(objectUrl);
+  return blob;
+};

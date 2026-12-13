@@ -135,6 +135,46 @@ class TestCandidateExtraction(MemoryServiceTestCase):
         self.assertEqual(candidates, [])
 
 
+    def test_long_question_keeps_summary_only(self) -> None:
+        """长问句含偏好信号 → 候选只保留结构化摘要，不写整段原文。"""
+        candidates = self.service.extract_candidates(
+            user_id=self.user_id,
+            session_id="s-1",
+            messages=[{
+                "role": "user",
+                "content": (
+                    "昨日夜间至今日白天，山西晋东南出现极端暖区暴雨，"
+                    "帮我分析一下并作出预警，以后重点关注这类极端暴雨。"
+                ),
+            }],
+        )
+        self.assertEqual(len(candidates), 1)
+        content = candidates[0]["content"]
+        self.assertIn("重点关注", content)
+        self.assertNotIn("帮我分析", content)
+        self.assertNotIn("晋东南出现极端暖区暴雨", content)
+        self.assertLessEqual(len(content), 60)
+
+
+    def test_summary_truncates_at_comma_not_raw_query(self) -> None:
+        """标记在句首且后接原文 → 摘要截断到逗号，不带入后续原文。"""
+        candidates = self.service.extract_candidates(
+            user_id=self.user_id,
+            session_id="s-1",
+            messages=[{
+                "role": "user",
+                "content": (
+                    "以后重点关注暴雨，昨日晋东南出现极端暖区暴雨"
+                    "帮我分析一下并作出预警"
+                ),
+            }],
+        )
+        self.assertEqual(len(candidates), 1)
+        content = candidates[0]["content"]
+        self.assertEqual(content, "以后重点关注暴雨")
+        self.assertNotIn("晋东南", content)
+
+
 class TestIngestAndActivate(MemoryServiceTestCase):
     """候选写入、自动激活与向量联动。"""
 
@@ -238,6 +278,40 @@ class TestProfileCache(MemoryServiceTestCase):
         )
         text = service.context_text_for_user(self.user_id)
         self.assertIn("以后重点关注大风", text)
+
+
+    def test_raw_question_memory_excluded_from_profile_text(self) -> None:
+        """存量"原文型"active 记忆不进入画像文本（治存量污染）。"""
+        self.repo.create(
+            user_id=self.user_id,
+            content="昨日夜间至今日白天，山西晋东南出现极端暖区暴雨，帮我分析一下并作出预警",
+            memory_type="preference",
+            confidence=0.85,
+            status="active",
+        )
+        text = self.service.context_text_for_user(self.user_id)
+        self.assertNotIn("晋东南", text)
+
+    def test_profile_text_deduplicates_summary_memories(self) -> None:
+        """相同摘要记忆多条 → 画像文本只渲染一条（渲染侧归一化去重）。"""
+        for _ in range(2):
+            self.repo.create(
+                user_id=self.user_id,
+                content="以后重点关注暴雨",
+                memory_type="preference",
+                confidence=0.85,
+                status="active",
+            )
+        self.repo.create(
+            user_id=self.user_id,
+            content="以后重点关注大风",
+            memory_type="preference",
+            confidence=0.85,
+            status="active",
+        )
+        text = self.service.context_text_for_user(self.user_id)
+        self.assertEqual(text.count("重点关注暴雨"), 1)
+        self.assertIn("重点关注大风", text)
 
 
 if __name__ == "__main__":

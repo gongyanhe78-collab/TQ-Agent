@@ -963,7 +963,28 @@ class SupervisorAgent:
                 fast = self.retrieval.retrieve(question, filters=filters, top_k=top_k)
             except Exception as exc:
                 slots["fast_path_error"] = f"{type(exc).__name__}: {exc}"
+        # P1（2026-11-23 修复）：相似个例“库内存在性”门禁补充跨轮记忆信号。
+        # 当用户指代上一轮已定位的库内个例（memory_case_refs 中
+        # reference_type=knowledge_case）且无显式“找相似”语义时，说明描述的是
+        # 库内已有过程（如“1-3 日雨雪天气过程”），应降级为普通库内分析，
+        # 不委派相似个例匹配。该信号不依赖 prepass 结果，故独立于 fast 分支执行。
+        memory_refs = slots.get("memory_case_refs") or []
+        memory_kb_hit = [
+            ref for ref in memory_refs
+            if (ref.get("reference_type") or "") == "knowledge_case"
+        ]
+        if (
+            slots.get("route") == "similar_cases"
+            and not has_explicit_similar_semantics(question)
+            and memory_kb_hit
+        ):
+            slots["route"] = "agent_loop"
+            slots["similar_intent_source"] = "memory_in_kb_downgraded"
+            slots["similar_downgrade_reason"] = (
+                "上一轮记忆已定位知识库个例，转为库内分析，不触发相似个例匹配"
+            )
         if fast is not None:
+
             # 3 修复：相似个例"库内存在性"门禁。相似个例匹配只服务于
             # "不在知识库中的当前/新灾害过程"；若用户给了具体日期/年份锚点
             # 且预检 PG 精确命中库内个例（reference_cases 非空），说明描述的是
@@ -977,6 +998,7 @@ class SupervisorAgent:
                     or slots.get("end_date")
                     or slots.get("start_month_day")
                 )
+                and slots.get("similar_intent_source") != "memory_in_kb_downgraded"
                 and fast.reference_cases
             ):
                 slots["route"] = "agent_loop"
@@ -1639,6 +1661,31 @@ class SupervisorAgent:
             # 防模型“回声”任务文本：把委派任务原样返回视为未回答，
             # 走证据约束合成，避免任务文本被当作最终答案。
             if final_answer and final_answer.strip() == task_text.strip():
+                final_answer = ""
+            # 方案 B：图内零执行检测——deep agent 没有产生任何计划/委派/
+            # 工具调用产出时，其"最终回答"只是模型的一次裸文本输出
+            # （常为思考/计划，如"我需要：…"），不可信，强制清空走证据
+            # 约束合成，避免未完成文本透传页面。prepass 的 state.cases
+            # （含 warnings）仍作为合成素材，保证回答真实有据。
+            if (
+                not plan_steps
+                and not delegation_runs
+                and not evidence.get("cases")
+                and not evidence.get("chunks")
+                and not evidence.get("images")
+                and not evidence.get("counts")
+            ):
+                result.warnings.append(
+                    "Deep Agent 图内未执行任何工具/委派，已改用证据约束合成回答。"
+                )
+                final_answer = ""
+            # 方案 D：未完成语态拦截——即使图内有执行，最终回答若以
+            # "我需要/首先/接下来"等计划措辞开头，仍视为未有效回答，
+            # 改走证据约束合成（与方案 B 双保险）。
+            if final_answer and _final_answer_is_unfinished(final_answer):
+                result.warnings.append(
+                    "Deep Agent 回答为未完成语态，已改用证据约束合成。"
+                )
                 final_answer = ""
             with child_trace_scope(
                 name="deep_synthesize", as_type="chain",
@@ -2409,6 +2456,19 @@ def _compose_similar_case_hint(slots: dict[str, Any]) -> str:
     """
     if slots.get("route") != "similar_cases":
         return ""
+    memory_refs = slots.get("memory_case_refs") or []
+    memory_kb_hit = [
+        ref for ref in memory_refs
+        if (ref.get("reference_type") or "") == "knowledge_case"
+    ]
+    # P3（2026-11-23 修复）：若上一轮已定位库内个例（knowledge_case 白名单）
+    # 或存在跨轮指代，说明描述的是库内已有过程，禁止委派 smart_case_match_agent，
+    # 避免与 _SUBAGENT_TRIGGER_GUIDE 的“命中库内就不调用”约束互相冲突。
+    if memory_kb_hit or slots.get("cross_turn_ref"):
+        return (
+            "用户指代的是上一轮已定位的库内个例：直接做库内分析，"
+            "禁止委派 smart_case_match_agent，禁止按日期窗/灾种重新全库检索。"
+        )
     return (
         "这是一个相似个例匹配任务：请用 write_todos 规划后，"
         "委派 smart_case_match_agent 去历史个例库匹配相似过程并做参考分析，"
@@ -2418,11 +2478,12 @@ def _compose_similar_case_hint(slots: dict[str, Any]) -> str:
 
 _SUBAGENT_TRIGGER_GUIDE = (
     "【子 Agent 触发场景】\n"
-    "- smart_case_match_agent：仅当知识库预检未命中——用户描述的是"
-    "【不在库中的当前/新发生灾害过程】（实况/环流/强度描述，问题无具体库内日期锚点）"
+    "- smart_case_match_agent：仅当知识库预检未命中、且上一轮记忆也未定位库内个例——"
+    "用户描述的是【不在库中的当前/新发生灾害过程】（实况/环流/强度描述，问题无具体库内日期锚点）"
     "并要求分析、预警、预报、预判或历史参考时，才委派 smart_case_match_agent "
-    "去历史个例库匹配 top3 相似个例做参考研判；若预检已命中库内个例"
-    "（如“分析一下7月28日强对流天气过程”这类库内已有过程），直接做库内分析，"
+    "去历史个例库匹配 top3 相似个例做参考研判；若预检已命中库内个例，或上一轮记忆"
+    "已定位库内个例（如“分析一下7月28日强对流天气过程”这类库内已有过程，或“帮我分析一下"
+    "1月3号这个灾害”指代上一轮列出的库内过程），直接做库内分析，"
     "不要调用 smart_case_match_agent，也不要用 milvus_search_chunks / pg_find_cases "
     "自行罗列替代。\n"
     "- pg_agent / milvus_agent / object_agent：结构化检索、原文检索、图件装配。"
@@ -2732,6 +2793,24 @@ def _parse_tool_json(content: Any) -> dict[str, Any] | None:
     except (TypeError, ValueError):
         return None
     return parsed if isinstance(parsed, dict) else None
+
+
+def _final_answer_is_unfinished(answer: str) -> bool:
+    """判断主 Agent 最终回答是否处于"未完成语态"（以计划/思考措辞开头）。
+
+    参数说明：
+        answer: 主 Agent 最终回答文本。
+    返回：
+        True 表示回答以"我需要/首先/接下来/我的计划是"等未完成措辞开头，
+        说明模型把推理草稿当成了最终答案，应回退证据约束合成。
+    """
+    text = answer.strip()
+    return bool(
+        re.match(
+            r"^(我需要|首先|接下来|我的计划是|先让我|让我先|我在想)",
+            text,
+        )
+    )
 
 
 def _final_answer_too_weak(answer: str, result: Any) -> bool:

@@ -26,4 +26,7 @@ def build_object_client(
         access_key=settings.object_access_key,
         secret_key=settings.object_secret_key,
         secure=settings.object_secure if secure is None else secure,
+        # 显式指定区域：避免 minio-py 预签名时向对象存储发起 GetBucketLocation
+        # 网络请求（对象存储未启动时会导致请求长时间挂起）。
+        region=settings.object_region,
     )

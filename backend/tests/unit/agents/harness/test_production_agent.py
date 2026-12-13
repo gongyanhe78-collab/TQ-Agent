@@ -20,6 +20,7 @@ from app.agents.harness.stream_model_middleware import (
 )
 from app.agents.harness.cancellation import CancellationMiddleware
 from app.agents.harness.repeat_guard import RepeatCallGuardMiddleware
+from app.agents.harness.delegation_tail_guard import DelegationTailGuardMiddleware
 from app.core.config import Settings
 
 
@@ -366,9 +367,12 @@ class TestChineseTodoPrompt(unittest.TestCase):
         with patch("deepagents.create_deep_agent") as mock_create:
             build_production_agent(_settings(), _FakeClient([]), _fake_tools())
         middleware = mock_create.call_args.kwargs["middleware"]
-        self.assertEqual(len(middleware), 4)
+        self.assertEqual(len(middleware), 5)
         self.assertTrue(
             any(isinstance(item, RepeatCallGuardMiddleware) for item in middleware)
+        )
+        self.assertTrue(
+            any(isinstance(item, DelegationTailGuardMiddleware) for item in middleware)
         )
 
         mw = next(item for item in middleware if hasattr(item, "system_prompt"))

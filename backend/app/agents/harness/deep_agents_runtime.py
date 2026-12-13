@@ -23,6 +23,7 @@ from app.core.config import Settings
 from app.agents.smart_case_match.agent import SmartCaseMatchAgent
 from app.agents.harness.progress_bridge import get_progress_sink
 from app.agents.harness.repeat_guard import RepeatCallGuardMiddleware
+from app.agents.harness.delegation_tail_guard import DelegationTailGuardMiddleware
 from app.agents.smart_case_match.agent_card import SMART_CASE_MATCH_AGENT_CARD
 from app.agents.smart_case_match.infrastructure.data_store import PgMilvusDataStore
 from app.agents.smart_case_match.schemas import SmartCaseMatchRequest, SmartCaseMatchStructuredReply
@@ -418,6 +419,9 @@ _PRODUCTION_SYSTEM_PROMPT = """你是山西省气象灾害个例智能问答系�
 - write_todos：多步任务先写计划，每完成一步立即标记 completed。
 
 ## 执行规则
+0. 工具优先：任何回答都必须先调用至少一次工具（write_todos / pg_find_cases / 委派子 Agent）
+   拿到证据后才允许输出最终回答；在没有调用任何工具之前，禁止输出"我需要/首先/接下来/计划"
+   之类的文本。若你准备输出"我需要…"这类未完成语句，说明你还没执行，请先调用工具。
 1. 先理解问题。需要三步以上（如"先统计次数再查各过程实况"）时，先用 write_todos 拆解计划；
    简单问题直接执行，不要为单步任务写计划。
 2. 结构化条件明确（灾种/区域/年份/日期/指标）时，优先用 pg_find_cases / pg_count_cases 定位个例；
@@ -505,7 +509,10 @@ def build_production_agent(
         ), CancellationMiddleware(), StreamModelMiddleware(),
         RepeatCallGuardMiddleware(
             max_rounds=5, duplicate_threshold=2, agent_label="主Agent"
-        )],
+        ),
+        # P2：委派收尾收敛——write_todos 全任务一次 + 子 Agent 返回后禁止无关检索，
+        # 消除"委派结果已到手仍连续规划/查库"的收尾绕圈（P1 实测约 32s）。
+        DelegationTailGuardMiddleware(),],
         subagents=subagents,
         system_prompt=_PRODUCTION_SYSTEM_PROMPT,
         name="risk_supervisor_deep_agent",

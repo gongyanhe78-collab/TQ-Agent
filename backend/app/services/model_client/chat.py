@@ -9,7 +9,12 @@ from typing import Any
 import requests
 
 from app.core.config import Settings
-from app.core.langfuse import a_route_is_active, child_trace_scope, update_observation
+from app.core.langfuse import (
+    _truncate_text,
+    a_route_is_active,
+    child_trace_scope,
+    update_observation,
+)
 from app.observability.metrics import record_model_call
 
 
@@ -62,6 +67,15 @@ class DashScopeChatClient:
                 "question": question,
                 "context_blocks": len(context_blocks),
                 "system_prompt_length": len(system_prompt),
+                # P2：记录完整 prompt（系统提示 + 问题 + 证据上下文块），
+                # 便于在 Langfuse 中查看模型实际收到的输入全文。
+                "messages": [
+                    {
+                        "role": str(msg.get("role") or ""),
+                        "content": _truncate_text(msg.get("content"), max_chars=20000),
+                    }
+                    for msg in self._messages(question, system_prompt, context_blocks)
+                ],
             },
         ) as gen:
             response = self.session.post(
@@ -315,6 +329,22 @@ class DashScopeChatClient:
             input={
                 "messages": len(messages),
                 "tools": len(tools) if tools else 0,
+                # P2：记录完整 messages 与工具定义（JSON 序列化 + 截断），
+                # 便于查看模型实际收到的对话与可用工具。
+                "messages_detail": [
+                    _truncate_text(
+                        json.dumps(msg, ensure_ascii=False, default=str),
+                        max_chars=20000,
+                    )
+                    for msg in messages
+                ],
+                "tools_detail": [
+                    _truncate_text(
+                        json.dumps(tool, ensure_ascii=False, default=str),
+                        max_chars=8000,
+                    )
+                    for tool in (tools or [])
+                ],
             },
         ) as gen:
             payload = self._request_chat(body)
@@ -322,6 +352,8 @@ class DashScopeChatClient:
             _record_chat_metrics(usage)
             update_observation(gen, output={
                 "content_length": len(content),
+                # P2：记录模型响应正文全文（截断保护），便于查看生成结果。
+                "content": _truncate_text(content, max_chars=20000),
                 "tool_calls": [
                     str(c.get("function", {}).get("name") or "") for c in tool_calls
                 ],

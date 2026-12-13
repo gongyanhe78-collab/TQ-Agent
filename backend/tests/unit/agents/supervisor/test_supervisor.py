@@ -286,6 +286,214 @@ class TestSupervisorAgent(unittest.TestCase):
         case_ids = [c["case_id"] for c in response["cases"]]
         self.assertIn(target.case_id, case_ids)
         self.assertNotIn(similar_other.case_id, case_ids)
+    def test_memory_kb_ref_downgraded_not_delegated_similar_match(self) -> None:
+        """P1 修复：跨轮记忆已定位库内个例（knowledge_case）时，即使预检无 reference_cases，
+        也应降级为库内分析，不委派相似个例匹配。
+
+        说明：无年份/灾种锚点时 prepass 无法命中库内个例（reference_cases 为空），
+        但上一轮记忆白名单明确指向库内个例，supervisor 应据此降级 agent_loop。
+        """
+        retrieval = MagicMock()
+        # 预检无库内命中（reference_cases 为空），模拟"无年份/灾种锚点"场景。
+        retrieval.retrieve.return_value = RetrievalResult(
+            question="q",
+            route="similar_cases",
+            filters=QueryFilters().to_dict(),
+            reference_cases=[],
+            cases=[],
+        )
+        qa = _FakeQa()
+        qa = _FakeQa()
+        # 预检 PG 命中记忆白名单内库内个例（1-3 日雨雪天气过程）。
+        target = CaseEvidence(
+            case_id="ebd9e9ef-b16e-4a9c-b7aa-3375da667b8a",
+            case_code="2025-03-01",
+            title="1-3 日雨雪天气过程",
+            start_date=date(2025, 3, 1),
+            end_date=date(2025, 3, 3),
+            disasters=("雨雪", "大风"),
+            regions=("山西",),
+        )
+        pg_agent = MagicMock()
+        pg_agent.run.return_value = ResultMessage(
+            task_id="pg", agent_id="pg_agent",
+            status=SubAgentStatus.COMPLETED,
+            evidence={"cases": [target.to_dict()]},
+            reflection="预检命中",
+            stats={"model_calls": 0, "tool_calls": 1, "elapsed_ms": 5},
+        )
+        milvus_agent = MagicMock()
+        object_agent = MagicMock()
+        object_agent.run.return_value = ResultMessage(
+            task_id="t", agent_id="object_agent",
+            status=SubAgentStatus.COMPLETED,
+            evidence={"images": []},
+            stats={"model_calls": 0, "tool_calls": 1, "elapsed_ms": 5},
+        )
+        deep_agent = MagicMock()
+        deep_agent.invoke.return_value = {"messages": [AIMessage(content="库内分析完成。")]}
+        # 注入会话短期记忆：上一轮已定位库内个例（knowledge_case）。
+        conv_factory = MagicMock()
+        conv_factory.return_value.build_context.return_value = {
+            "available_case_refs": [{
+                "case_id": "ebd9e9ef-b16e-4a9c-b7aa-3375da667b8a",
+                "title": "1-3 日雨雪天气过程",
+                "reference_type": "knowledge_case",
+            }],
+        }
+        supervisor = SupervisorAgent(
+            _settings(), retrieval, qa, pg_agent, milvus_agent, object_agent,
+            budget=AgentBudget(max_seconds=60, max_steps=4, max_model_calls=5),
+            deep_agent=deep_agent,
+            conversation_memory=conv_factory,
+        )
+        response = supervisor.answer(
+            "帮我分析一下这个灾害的实况信息，以及相应的数据指标",
+            session_id="s-memory-kb",
+        )
+
+        self.assertEqual(response["termination_reason"], "completed")
+        # 记忆门禁生效：route 降级为 agent_loop，来源标记为 memory_in_kb_downgraded。
+        self.assertEqual(response["slots"]["route"], "agent_loop")
+        self.assertEqual(
+            response["slots"]["similar_intent_source"], "memory_in_kb_downgraded"
+        )
+        # 主 Agent 不应委派 smart_case_match_agent。
+        delegate_records = [
+            r for r in response["agent_runs"] if r.get("type") == "delegate"
+        ]
+        self.assertFalse(
+            any(r.get("agent") == "smart_case_match_agent" for r in delegate_records)
+        )
+
+    def test_memory_kb_ref_downgraded_when_fast_missing(self) -> None:
+        """P1 修复：检索异常（fast=None）时记忆门禁仍应独立生效降级。"""
+        retrieval = MagicMock()
+        retrieval.retrieve.side_effect = RuntimeError("retrieval down")
+        qa = _FakeQa()
+        qa = _FakeQa()
+        # 预检 PG 命中记忆白名单内库内个例（1-3 日雨雪天气过程）。
+        target = CaseEvidence(
+            case_id="ebd9e9ef-b16e-4a9c-b7aa-3375da667b8a",
+            case_code="2025-03-01",
+            title="1-3 日雨雪天气过程",
+            start_date=date(2025, 3, 1),
+            end_date=date(2025, 3, 3),
+            disasters=("雨雪", "大风"),
+            regions=("山西",),
+        )
+        pg_agent = MagicMock()
+        pg_agent.run.return_value = ResultMessage(
+            task_id="pg", agent_id="pg_agent",
+            status=SubAgentStatus.COMPLETED,
+            evidence={"cases": [target.to_dict()]},
+            reflection="预检命中",
+            stats={"model_calls": 0, "tool_calls": 1, "elapsed_ms": 5},
+        )
+        milvus_agent = MagicMock()
+        object_agent = MagicMock()
+        object_agent.run.return_value = ResultMessage(
+            task_id="t", agent_id="object_agent",
+            status=SubAgentStatus.COMPLETED,
+            evidence={"images": []},
+            stats={"model_calls": 0, "tool_calls": 1, "elapsed_ms": 5},
+        )
+        deep_agent = MagicMock()
+        deep_agent.invoke.return_value = {"messages": [AIMessage(content="库内分析完成。")]}
+        conv_factory = MagicMock()
+        conv_factory.return_value.build_context.return_value = {
+            "available_case_refs": [{
+                "case_id": "ebd9e9ef-b16e-4a9c-b7aa-3375da667b8a",
+                "title": "1-3 日雨雪天气过程",
+                "reference_type": "knowledge_case",
+            }],
+        }
+        supervisor = SupervisorAgent(
+            _settings(), retrieval, qa, pg_agent, milvus_agent, object_agent,
+            budget=AgentBudget(max_seconds=60, max_steps=4, max_model_calls=5),
+            deep_agent=deep_agent,
+            conversation_memory=conv_factory,
+        )
+        response = supervisor.answer(
+            "帮我分析一下这个灾害的实况信息，以及相应的数据指标",
+            session_id="s-memory-kb-fail",
+        )
+
+        self.assertEqual(response["termination_reason"], "completed")
+        self.assertEqual(response["slots"]["route"], "agent_loop")
+        self.assertEqual(
+            response["slots"]["similar_intent_source"], "memory_in_kb_downgraded"
+        )
+
+    def test_memory_similar_ref_keeps_similar_route(self) -> None:
+        """P1 边界：记忆引用为相似匹配结果（非 knowledge_case）时不应降级。"""
+        retrieval = MagicMock()
+        retrieval.retrieve.return_value = RetrievalResult(
+            question="q",
+            route="similar_cases",
+            filters=QueryFilters().to_dict(),
+            reference_cases=[],
+            cases=[],
+        )
+        qa = _FakeQa()
+        pg_agent = MagicMock()
+        milvus_agent = MagicMock()
+        object_agent = MagicMock()
+        object_agent.run.return_value = ResultMessage(
+            task_id="t", agent_id="object_agent",
+            status=SubAgentStatus.COMPLETED,
+            evidence={"images": []},
+            stats={"model_calls": 0, "tool_calls": 1, "elapsed_ms": 5},
+        )
+        deep_agent = MagicMock()
+        deep_agent.invoke.return_value = {"messages": [
+            AIMessage(content="已委派 smart_case_match_agent 完成相似匹配。"),
+        ]}
+        conv_factory = MagicMock()
+        conv_factory.return_value.build_context.return_value = {
+            "available_case_refs": [{
+                "case_id": "c-similar-2021",
+                "title": "2021年7月相似高温过程",
+                "reference_type": "similar_match",
+            }],
+        }
+        supervisor = SupervisorAgent(
+            _settings(), retrieval, qa, pg_agent, milvus_agent, object_agent,
+            budget=AgentBudget(max_seconds=60, max_steps=4, max_model_calls=5),
+            deep_agent=deep_agent,
+            conversation_memory=conv_factory,
+        )
+        response = supervisor.answer(
+            "昨日出现了暴雨，帮我分析一下这个灾害",
+            session_id="s-memory-similar",
+        )
+
+        # 相似匹配结果引用不应触发库内降级，保持相似个例管线。
+        self.assertEqual(response["slots"]["route"], "similar_cases")
+        self.assertNotEqual(
+            response["slots"].get("similar_intent_source"), "memory_in_kb_downgraded"
+        )
+
+    def test_compose_similar_hint_memory_kb_ref_no_delegate(self) -> None:
+        """P3 修复：存在库内记忆白名单/跨轮指代时，相似提示不再注入委派硬指令。"""
+        from app.agents.supervisor.agent import _compose_similar_case_hint
+
+        # 库内记忆白名单 → 禁止委派。
+        hint_kb = _compose_similar_case_hint({
+            "route": "similar_cases",
+            "memory_case_refs": [{"case_id": "x", "reference_type": "knowledge_case"}],
+        })
+        self.assertIn("禁止委派", hint_kb)
+        self.assertNotIn("这是一个相似个例匹配任务", hint_kb)
+        # 跨轮指代 → 禁止委派。
+        hint_cross = _compose_similar_case_hint({
+            "route": "similar_cases", "cross_turn_ref": True,
+        })
+        self.assertIn("禁止委派", hint_cross)
+        self.assertNotIn("这是一个相似个例匹配任务", hint_cross)
+        # 无记忆白名单 → 仍要求委派（真相似个例场景）。
+        hint_plain = _compose_similar_case_hint({"route": "similar_cases"})
+        self.assertIn("这是一个相似个例匹配任务", hint_plain)
 
     def test_city_level_with_station_location_upgrades_to_agent_loop(self) -> None:
         """市级问句即使指标带站点 location 也须升级 Agent 循环获取市级信息。"""

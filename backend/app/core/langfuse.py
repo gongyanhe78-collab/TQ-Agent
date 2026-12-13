@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import inspect
+import json
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps
@@ -34,6 +35,43 @@ _request_id_var: ContextVar[str] = ContextVar("langfuse_request_id", default="")
 # A 路线（LangChain callback 自动埋点）激活标记：Deep Agents 图 invoke 期间置位，
 # 用于抑制 B 路线手动埋点，避免同一 LLM / 工具调用被记录两次。
 _a_route_active_var: ContextVar[bool] = ContextVar("langfuse_a_route_active", default=False)
+
+# 当前 observation 上下文：保存最近创建的 observation 的 trace_id / span_id，
+# 供子 observation 显式构造 trace_context 挂载到父 trace，不依赖 SDK 隐式
+# OTel 上下文（跨线程/异步边界时隐式继承不可靠，会导致子 span 变孤立 trace）。
+_obs_ctx_var: ContextVar[dict[str, str] | None] = ContextVar("langfuse_obs_ctx", default=None)
+
+
+def _obs_context(obs: Any) -> dict[str, str] | None:
+    """从 observation 对象提取 {trace_id, span_id}；对象或字段缺失时返回 None。
+
+    参数说明：
+        obs: langfuse SDK observation 对象（含 trace_id 与 id 属性）。
+    返回：
+        {"trace_id": ..., "span_id": ...} 或 None。
+    """
+    if obs is None:
+        return None
+    trace_id = getattr(obs, "trace_id", None)
+    span_id = getattr(obs, "id", None)
+    if not trace_id or not span_id:
+        return None
+    return {"trace_id": str(trace_id), "span_id": str(span_id)}
+
+
+def _set_obs_ctx(obs: Any) -> None:
+    """把 observation 的 trace_id/span_id 写入当前上下文；字段缺失时置空。
+
+    参数说明：
+        obs: langfuse SDK observation 对象。
+    """
+    ctx = _obs_context(obs)
+    _obs_ctx_var.set(ctx if ctx is not None else None)
+
+
+def _reset_obs_ctx() -> None:
+    """清空当前 observation 上下文。"""
+    _obs_ctx_var.set(None)
 
 
 def get_langfuse(settings: Settings | None = None) -> Any | None:
@@ -87,16 +125,6 @@ def a_route_is_active() -> bool:
     return _a_route_active_var.get()
 
 
-def _end_safe(obs: Any) -> None:
-    """幂等结束 observation，吞掉异常避免影响业务。"""
-    if obs is None:
-        return
-    try:
-        obs.end()
-    except Exception:
-        pass
-
-
 @contextmanager
 def root_trace_scope(
     *,
@@ -133,10 +161,12 @@ def root_trace_scope(
         input=input,
         metadata=trace_metadata,
     ) as obs:
+        _set_obs_ctx(obs)
         try:
             yield obs
         finally:
-            _end_safe(obs)
+            # 由 SDK context manager 自动结束；退出仅清空 observation 上下文。
+            _reset_obs_ctx()
 
 
 @contextmanager
@@ -161,16 +191,30 @@ def child_trace_scope(
     if client is None:
         yield None
         return
+    # 显式挂载到父 trace：从上下文读父 observation 的 trace_id/span_id，
+    # 通过 SDK 的 trace_context 参数构造父级，避免依赖 OTel 隐式上下文。
+    parent = _obs_ctx_var.get()
+    if parent and parent.get("trace_id") and parent.get("span_id"):
+        kwargs.setdefault("trace_context", {
+            "trace_id": parent["trace_id"],
+            "parent_span_id": parent["span_id"],
+        })
+    prev = _obs_ctx_var.get()
     with client.start_as_current_observation(
         name=name,
         as_type=as_type,
         input=input,
         **kwargs,
     ) as obs:
+        _set_obs_ctx(obs)
         try:
             yield obs
         finally:
-            _end_safe(obs)
+            # 恢复父级上下文（无父时清空），保证兄弟/后续嵌套挂载正确。
+            if prev is None:
+                _reset_obs_ctx()
+            else:
+                _obs_ctx_var.set(prev)
 
 
 def update_observation(obs: Any, **kwargs: Any) -> None:
@@ -210,6 +254,50 @@ def _summarize_value(value: Any) -> Any:
     if isinstance(value, (str, int, float, bool)) or value is None:
         return value
     return type(value).__name__
+
+
+def _truncate_text(text: Any, max_chars: int = 8000) -> str | None:
+    """超长文本截断并追加省略标记；None 原样返回。
+
+    参数说明：
+        text: 待截断内容（自动转 str）。
+        max_chars: 最大保留字符数。
+    返回：
+        截断后文本；None 输入返回 None。
+    """
+    if text is None:
+        return None
+    text = str(text)
+    if len(text) <= max_chars:
+        return text
+    return text[:max_chars] + f"…[截断，共{len(text)}字符]"
+
+
+def _summarize_results(result: dict[str, Any], count_key: str, max_items: int = 5,
+                       max_chars: int = 1500) -> dict[str, Any]:
+    """生成检索结果正文摘要：命中总数 + 前 N 条 JSON 截断，供 traced_tool 输出。
+
+    参数说明：
+        result: 工具返回字典。
+        count_key: 命中列表字段名（cases/chunks/images/case_ids）。
+        max_items: 预览条数上限。
+        max_chars: 单条预览最大字符数。
+    返回：
+        {"hits": N, count_key: [前 max_items 条截断文本]}。
+    """
+    items = result.get(count_key) or []
+    preview: list[str] = []
+    for item in items[:max_items]:
+        if isinstance(item, dict):
+            try:
+                preview.append(_truncate_text(
+                    json.dumps(item, ensure_ascii=False, default=str), max_chars=max_chars,
+                ) or "")
+            except Exception:
+                preview.append(_truncate_text(str(item), max_chars=max_chars) or "")
+        else:
+            preview.append(_truncate_text(str(item), max_chars=max_chars) or "")
+    return {"hits": len(items), count_key: preview}
 
 
 def _summarize_params(params: dict[str, Any]) -> dict[str, Any]:
@@ -267,10 +355,10 @@ def traced_tool(name: str, count_key: str = "") -> Callable[[Callable[..., Any]]
                     )
                     raise
                 else:
-                    hits = len(result.get(count_key) or []) if count_key else None
                     update_observation(
                         obs,
-                        output={"hits": hits} if hits is not None else {"ok": True},
+                        output=_summarize_results(result, count_key)
+                        if count_key else {"ok": True},
                     )
                     return result
         return wrapper

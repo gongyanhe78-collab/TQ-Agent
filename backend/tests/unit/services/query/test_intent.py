@@ -246,3 +246,29 @@ class TestSimilarCaseImplicitRouting(unittest.TestCase):
         # 隐式"分析/预警"语义不算显式相似请求
         self.assertFalse(has_explicit_similar_semantics("帮我分析一下2025年7月28日强对流天气过程"))
         self.assertFalse(has_explicit_similar_semantics("昨日晋东南出现极端暖区暴雨，帮我分析一下并作出预警"))
+    def test_date_anchor_kb_analysis_not_similar(self):
+        """P2 修复：跨轮指代库内已知过程（含日期锚点、无即时词）不应判为相似个例。
+
+        说明："帮我分析一下1月3号这个灾害的实况信息"指的是上一轮列出的
+        "1-3 日雨雪天气过程"（库内个例），规则层不应再命中组合规则误判。
+        """
+        intent = parse_query_intent(
+            "帮我分析一下1月3号这个灾害的实况信息，以及相应的数据指标"
+        )
+        self.assertNotEqual(intent.route, "similar_cases")
+
+    def test_date_anchor_with_year_kb_analysis_not_similar(self):
+        """P2 修复：带完整年份日期的库内过程分析同样不判相似。"""
+        intent = parse_query_intent("分析一下2025年3月1日这个灾害的实况信息")
+        self.assertNotEqual(intent.route, "similar_cases")
+
+    def test_immediacy_with_date_anchor_still_similar(self):
+        """P2 修复：带即时词（昨日/出现了）的当前实况描述即使含日期仍判相似。
+
+        说明：P2 只收紧"无即时词 + 日期锚点"的库内指代场景，
+        真正的当前灾害描述（昨日/夜间/出现了）不受影响。
+        """
+        intent = parse_query_intent(
+            "昨日3月1日出现了暴雨，帮我分析一下并作出预警"
+        )
+        self.assertEqual(intent.route, "similar_cases")

@@ -19,6 +19,14 @@ _DISASTER_WORDS = ("暴雨", "冰雹", "大风", "沙尘", "暴雪", "洪涝", "
 _PROFILE_REDIS_KEY = "risk:user:{user_id}:profile"
 _PROFILE_TEXT_LIMIT = 2000
 _AUTO_ACTIVE_CONFIDENCE = 0.85
+# 问句/指令特征词：命中即认为记忆正文是"整段原始问句"，画像渲染时排除。
+_RAW_QUERY_MARKERS = (
+    "帮我分析", "请帮我", "作出预警", "帮我找", "请问", "分析一下", "检索",
+)
+# 偏好摘要最大长度，禁止把整段原始问句写入记忆正文。
+_PREFERENCE_SUMMARY_LIMIT = 60
+# 偏好摘要窗口：标记后最多保留的字数，超出即截断。
+_PREFERENCE_SUMMARY_WINDOW = 20
 
 
 class MemoryService:
@@ -170,12 +178,16 @@ class MemoryService:
             memory_type, confidence = self._classify(content)
             if memory_type is None:
                 continue
+            # 二期治理：只写结构化摘要，禁止把整段原始问句写入长期记忆。
+            summary = self._summarize_preference(content, memory_type)
+            if not summary:
+                continue
             candidates.append({
                 "memory_id": f"memory-{index}-{user_id}",
                 "user_id": str(user_id),
                 "session_id": str(session_id),
                 "memory_type": memory_type,
-                "content": content[:500],
+                "content": summary[:_PREFERENCE_SUMMARY_LIMIT],
                 "confidence": confidence,
                 "sensitivity": "normal",
                 "status": "candidate",
@@ -314,10 +326,76 @@ class MemoryService:
             return "habit", 0.6
         return "preference", 0.5
 
+    def _summarize_preference(self, content: str, memory_type: str) -> str:
+        """把含偏好信号的消息压缩为结构化摘要，禁止整段原始问句入库。
+
+        参数说明：
+            content: 用户消息原文。
+            memory_type: _classify 判定的记忆类型（preference/region/habit）。
+        返回：
+            偏好摘要（最长 _PREFERENCE_SUMMARY_LIMIT 字）；无有效信号返回空串。
+        """
+        text = str(content or "").strip()
+        if not text:
+            return ""
+        # region：优先抽取「关注 XX 区域/地区/市/县/省」片段。
+        if memory_type == "region":
+            match = re.search(r"关注[^，。；！？\n]{0,24}?(区域|地区|市|县|省)", text)
+            if match:
+                return match.group(0).strip()[:_PREFERENCE_SUMMARY_WINDOW]
+        # 通用：以最早出现的偏好标记为锚点，截取标记到句末的短窗口作为摘要。
+        positions = [
+            (text.index(marker), marker)
+            for marker in _PREFERENCE_MARKERS
+            if marker in text
+        ]
+        if not positions:
+            return ""
+        start, marker = min(positions, key=lambda item: item[0])
+        segment = text[start:]
+        # 截断到句末标点或逗号，避免把后续正文/指令一起带进摘要。
+        for separator in ("。", "！", "？", "；", "，", "、", "\n"):
+            index = segment.find(separator)
+            if index > 0:
+                segment = segment[:index]
+                break
+        summary = segment.strip()
+        # 摘要只剩标记本身视为无有效偏好，丢弃。
+        if len(summary) <= len(marker):
+            return ""
+        # 二次保护：即使没有分隔符，也只保留标记后的短窗口。
+        return summary[:_PREFERENCE_SUMMARY_WINDOW]
+
+    @staticmethod
+    def _is_raw_query_like(content: str) -> bool:
+        """判断记忆正文是否疑似整段原始问句（非结构化偏好摘要）。
+
+        参数说明：
+            content: 记忆正文。
+        返回：
+            True 表示疑似原文，画像渲染时排除。
+        """
+        text = str(content or "").strip()
+        if not text:
+            return True
+        # 偏好摘要通常很短；超长基本是整段原文。
+        if len(text) > 80:
+            return True
+        if text.endswith("？") or text.endswith("?"):
+            return True
+        return any(marker in text for marker in _RAW_QUERY_MARKERS)
+
     # ---------- 画像缓存 ----------
 
     def _profile_text(self, user_id: str, limit: int = 10) -> str:
-        """从 PG 权威构建画像文本（active 记忆 + user_profiles 偏好）。"""
+        """从 PG 权威构建画像文本（结构化偏好 + 摘要型 active 记忆）。
+
+        参数说明：
+            user_id: 当前用户编号。
+            limit: 参与画像的 active 记忆条数上限。
+        返回：
+            画像文本（≤ _PROFILE_TEXT_LIMIT 字）；原始问句型记忆会被过滤。
+        """
         lines: list[str] = []
         profile = self.repository.profile_get(user_id)
         if profile:
@@ -326,10 +404,23 @@ class MemoryService:
                 value_text = str(value or "").strip()
                 if value_text:
                     lines.append(f"{key}：{value_text}")
-        for memory in self.repository.list_active(user_id, limit=max(1, int(limit))):
+        # 多取一倍再过滤，保证过滤后仍有足够条数；原文型记忆不进入画像。
+        memories = self.repository.list_active(
+            user_id, limit=max(1, int(limit) * 2)
+        )
+        seen: set[str] = set()
+        for memory in memories:
             content = str(memory.get("content") or "").strip()
-            if content:
-                lines.append(content)
+            if not content or self._is_raw_query_like(content):
+                continue
+            # 归一化去重（折叠空白），避免同一偏好多份重复。
+            key = "".join(content.split())
+            if key in seen:
+                continue
+            seen.add(key)
+            lines.append(content)
+            if len(lines) >= max(1, int(limit)):
+                break
         return "；".join(lines)[:_PROFILE_TEXT_LIMIT]
 
     def _profile_key(self, user_id: str) -> str:

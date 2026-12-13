@@ -126,6 +126,49 @@ class TestDashScopeChatClient(unittest.TestCase):
         self.assertEqual(output["answer"], "最大降水量303mm [C1]")
         self.assertEqual(output["content_length"], len("最大降水量303mm [C1]"))
 
+    def test_answer_trace_input_contains_full_messages(self):
+        """chat.answer 的 trace input 应包含完整 messages（系统提示 + 证据上下文）。"""
+        client = _FakeClient()
+        session = _Session()
+        chat = DashScopeChatClient(self.settings, session=session)
+        with patch("app.core.langfuse.get_langfuse", return_value=client):
+            answer = chat.answer("问题", "系统提示", ["证据块A", "证据块B"])
+
+        self.assertEqual(answer, "最大降水量303mm [C1]")
+        started = client.started[-1]
+        self.assertEqual(started["name"], "chat.answer")
+        messages = started["input"]["messages"]
+        self.assertEqual(len(messages), 2)
+        self.assertEqual(messages[0]["role"], "system")
+        self.assertIn("系统提示", messages[0]["content"])
+        self.assertIn("证据块A", messages[1]["content"])
+        self.assertIn("问题", messages[1]["content"])
+        self.assertEqual(started["input"]["context_blocks"], 2)
+
+    def test_function_call_trace_input_output_full_text(self):
+        """chat.function_call 的 input/output 应包含 messages/工具/响应正文。"""
+        client = _FakeClient()
+        session = _Session()
+        chat = DashScopeChatClient(self.settings, session=session)
+        with patch("app.core.langfuse.get_langfuse", return_value=client):
+            result = chat.chat(
+                messages=[{"role": "user", "content": "你好"}],
+                tools=[{"type": "function", "function": {"name": "web_search"}}],
+                temperature=0.2,
+            )
+
+        self.assertEqual(result["content"], "最大降水量303mm [C1]")
+        started = client.started[-1]
+        self.assertEqual(started["name"], "chat.function_call")
+        self.assertEqual(started["as_type"], "generation")
+        self.assertEqual(started["input"]["messages"], 1)
+        self.assertEqual(started["input"]["tools"], 1)
+        self.assertIn("你好", started["input"]["messages_detail"][0])
+        self.assertIn("web_search", started["input"]["tools_detail"][0])
+        output = client.obs.updates[-1]["output"]
+        self.assertEqual(output["content"], "最大降水量303mm [C1]")
+        self.assertEqual(output["content_length"], len("最大降水量303mm [C1]"))
+
     def test_parse_sse_delta(self):
         """标准 data 行应提取文本，[DONE] 返回空串。"""
         line = 'data: {"choices":[{"delta":{"content":"过程降水"}}]}'

@@ -19,6 +19,7 @@ from app.api.routes.sessions import (
     reports_router,
     router as sessions_router,
 )
+from app.api.routes.dashboard import router as dashboard_router
 from app.api.routes.memories import router as memories_router
 from app.agents.smart_case_match.router import router as smart_case_match_router
 from app.core.config import Settings
@@ -69,6 +70,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(share_router)
     app.include_router(reports_router)
     app.include_router(smart_case_match_router)
+    app.include_router(dashboard_router)
     app.include_router(memories_router)
 
     @app.middleware("http")
