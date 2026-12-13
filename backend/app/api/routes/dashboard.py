@@ -195,8 +195,6 @@ def monthly_report(
     """生成月度预警反馈月报 PDF，返回下载元信息。"""
     try:
         report = _service(services).export_monthly_report(month)
-        settings = getattr(services, "settings", None)
-        output_dir = Path(str(getattr(settings, "report_output_dir", "var/reports")))
         filename = report["filename"]
         report["url"] = f"/api/dashboard/monthly-report/{filename}"
         report["download_only"] = True

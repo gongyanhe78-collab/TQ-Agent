@@ -1,0 +1,123 @@
+# 阶段 1：CI/CD 流水线（lint → 单测 → 构建 → compose 冒烟 → 可选评测回归）
+# 说明：
+#   - lint/test/build/smoke 在 push/PR 自动执行；
+#   - evaluation 依赖已灌数据的 PG/Milvus 与 DashScope 密钥，默认 workflow_dispatch 手动触发，
+#     或在具备数据种子（阶段 10 备份恢复产物）的环境下纳入 push 门禁。
+name: CI
+
+on:
+  push:
+    branches: [main, codex/rebuild, codex/enterprise-stages]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  lint:
+    name: Lint（ruff）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 安装 ruff
+        run: python -m pip install ruff
+      - name: 代码风格检查
+        run: ruff check backend scripts
+
+  test:
+    name: 单元测试（pytest）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 安装依赖
+        run: python -m pip install -r requirements.txt pytest pytest-asyncio
+      - name: 运行单元测试
+        run: python -m pytest backend/tests/unit -q
+        env:
+          POSTGRES_HOST: localhost
+          POSTGRES_PORT: "5432"
+          MILVUS_URI: http://localhost:19530
+          REDIS_HOST: localhost
+
+  build:
+    name: 构建镜像
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 构建 api 与 frontend 镜像
+        run: docker compose build api frontend
+
+  smoke:
+    name: compose 冒烟
+    needs: [build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 启动依赖栈
+        run: docker compose up -d postgres milvus redis migrate api frontend
+      - name: 等待 API 健康
+        run: |
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:8000/health >/dev/null 2>&1; then
+              echo "API 健康检查通过"; exit 0
+            fi
+            sleep 5
+          done
+          echo "API 健康检查超时" >&2; exit 1
+      - name: 前端页面可达
+        run: curl -fsS -o /dev/null http://localhost:8080/
+      - name: 清理
+        run: docker compose down -v --remove-orphans
+
+  evaluation:
+    name: 黄金评测回归（需数据种子 + DashScope 密钥）
+    needs: [test]
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 安装依赖
+        run: python -m pip install -r requirements.txt -r requirements-eval.txt pytest
+      - name: 启动数据依赖
+        run: docker compose up -d postgres milvus redis
+      - name: 等待依赖健康
+        run: sleep 30
+      - name: 恢复数据种子（阶段 10 产物；未提供时跳过）
+        run: |
+          if [ -n "$DATA_BACKUP_URL" ]; then
+            echo "从 $DATA_BACKUP_URL 恢复数据种子（占位：待阶段 10 备份恢复脚本落地）"
+          else
+            echo "未配置 DATA_BACKUP_URL，跳过数据恢复"
+          fi
+        env:
+          DATA_BACKUP_URL: ${{ secrets.DATA_BACKUP_URL }}
+      - name: 运行黄金评测并检查门禁
+        run: |
+          python scripts/run_evaluation.py --gate \
+            --output-json .tmp/ci-eval-report.json \
+            --output-md .tmp/ci-eval-report.md
+          python scripts/check_evaluation_gate.py --report .tmp/ci-eval-report.json
+          python scripts/compare_evaluation_baseline.py --report .tmp/ci-eval-report.json
+          python scripts/record_evaluation_trend.py --report .tmp/ci-eval-report.json
+        env:
+          DASHSCOPE_API_KEY: ${{ secrets.DASHSCOPE_API_KEY }}
+          DASHSCOPE_BASE_URL: ${{ secrets.DASHSCOPE_BASE_URL }}
+          POSTGRES_HOST: localhost
+          POSTGRES_PORT: "5432"
+          MILVUS_URI: http://localhost:19530
+          REDIS_HOST: localhost
+      - name: 上传评测报告与失败样例
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-artifacts
+          path: |
+            .tmp/ci-eval-report.json
+            .tmp/ci-eval-report.md

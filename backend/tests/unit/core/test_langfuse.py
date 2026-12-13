@@ -238,7 +238,7 @@ class ObservationContextTest(unittest.TestCase):
         client = _FakeClient()
         with patch("app.core.langfuse.get_langfuse", return_value=client):
             with root_trace_scope(name="root") as root:
-                with child_trace_scope(name="child", as_type="agent") as child:
+                with child_trace_scope(name="child", as_type="agent"):
                     pass
         # root 先创建，child 后创建：child 必须显式携带 root 的 trace_id/span_id。
         self.assertEqual(client.started[0]["name"], "root")
@@ -257,7 +257,7 @@ class ObservationContextTest(unittest.TestCase):
                     with child_trace_scope(name="tool", as_type="tool") as tool:
                         with child_trace_scope(
                             name="gen", as_type="generation", model="m",
-                        ) as gen:
+                        ):
                             pass
         started = client.started
         self.assertEqual(started[1]["trace_context"], {
@@ -275,7 +275,7 @@ class ObservationContextTest(unittest.TestCase):
         client = _FakeClient()
         with patch("app.core.langfuse.get_langfuse", return_value=client):
             with root_trace_scope(name="root") as root:
-                with child_trace_scope(name="child") as child:
+                with child_trace_scope(name="child"):
                     # child 内上下文指向 child
                     self.assertEqual(_obs_context(
                         type("X", (), {"trace_id": "trace-1", "id": "span-2"})()
@@ -287,13 +287,13 @@ class ObservationContextTest(unittest.TestCase):
                         {"trace_id": root.trace_id, "parent_span_id": root.id},
                     )
             # root 退出后上下文清空：新 child 不再携带 trace_context
-            with child_trace_scope(name="orphan") as orphan:
+            with child_trace_scope(name="orphan"):
                 self.assertNotIn("trace_context", client.started[-1])
 
     def test_child_without_parent_has_no_trace_context(self):
         client = _FakeClient()
         with patch("app.core.langfuse.get_langfuse", return_value=client):
-            with child_trace_scope(name="solo") as solo:
+            with child_trace_scope(name="solo"):
                 pass
         self.assertNotIn("trace_context", client.started[0])
 

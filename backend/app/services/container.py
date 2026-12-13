@@ -115,7 +115,9 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
         ttl_seconds=resolved.idempotency_ttl_seconds,
         prefix="risk",
     )
-    session_store_for = lambda user_id: SqlAlchemySessionStore(engine, str(user_id))
+    def session_store_for(user_id: str) -> SqlAlchemySessionStore:
+        """按用户构造会话存储。"""
+        return SqlAlchemySessionStore(engine, str(user_id))
     session_persistence = SessionPersistence(
         session_store_for,
         redis_client,
@@ -128,26 +130,26 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
     from app.services.memory_service import MemoryService
     from app.services.vector.milvus_memory_store import MilvusMemoryStore
     milvus_memory_store = MilvusMemoryStore(resolved)
-    memory_service_for = (
-        lambda user_id: MemoryService(
+    def memory_service_for(user_id: str) -> MemoryService:
+        """按用户构造长期记忆服务。"""
+        return MemoryService(
             repository=MemoryRepository(engine),
             vector_store=milvus_memory_store,
             redis_client=redis_client,
             embedding_client=embedding,
             profile_ttl_seconds=resolved.memory_profile_ttl_seconds,
         )
-    )
 
     # ---- P3 短期记忆：按 user_id 构造会话内记忆管理器（Redis 热 + PG 权威）。 ----
-    conversation_memory_for = (
-        lambda user_id: ConversationMemoryManager(
+    def conversation_memory_for(user_id: str) -> ConversationMemoryManager:
+        """按用户构造会话内短期记忆管理器。"""
+        return ConversationMemoryManager(
             session_store_for(user_id),
             redis_client=redis_client,
             token_budget=resolved.memory_token_budget,
             reserve_ratio=resolved.memory_reserve_ratio,
             recent_turn_limit=resolved.memory_recent_turn_limit,
         )
-    )
 
     # ---- P1 认证：访问令牌 + 刷新令牌族（本地账号，密码只存 argon2id 哈希）。 ----
     from app.security.tokens import AccessTokenService
@@ -169,7 +171,9 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
             store_for=session_store_for,
             llm_client=chat,
         )
-        feedback_tasks_for = lambda uid: feedback_tasks
+        def feedback_tasks_for(uid: str) -> FeedbackTaskService:
+            """返回进程级反馈任务单例。"""
+            return feedback_tasks
 
     # Supervisor 主 Agent（运行期入口）。
     from app.agents.supervisor import AgentBudget, SupervisorAgent

@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
-from langchain_core.tools import tool
+from langchain_core.tools import tool  # noqa: E402
 
 
 @tool
@@ -22,7 +22,7 @@ from langchain_core.messages import (
     HumanMessage,
     SystemMessage,
     ToolMessage,
-)
+)  # noqa: E402
 
 from app.agents.harness.dashscope_chat_model import (
     DashScopeChatModel,

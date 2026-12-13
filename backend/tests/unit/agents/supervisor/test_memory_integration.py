@@ -93,7 +93,7 @@ class TestMemoryIntegration(unittest.TestCase):
         fake.context_text_for_user.side_effect = boom
         fake.extract_candidates.side_effect = boom
         supervisor = _supervisor(memory_factory=lambda uid: fake)
-        with patch.object(supervisor, "_answer_impl", return_value={"answer": "回答"}) as impl:
+        with patch.object(supervisor, "_answer_impl", return_value={"answer": "回答"}):
             result = supervisor.answer("2025年7月山西暴雨", session_id="s-2", user_id="u-1")
         self.assertEqual(result["answer"], "回答")
         self.assertEqual(result["session_id"], "s-2")

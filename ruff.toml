@@ -1,0 +1,14 @@
+# ruff 配置：先启用核心规则集（E4/E7/E9/F），贴合现有代码基线；
+# EXE002 为 Windows 挂载/checkout 权限误报，忽略；后续可逐步收紧规则。
+line-length = 120
+target-version = "py312"
+
+[lint]
+select = ["E4", "E7", "E9", "F"]
+ignore = ["EXE002"]
+
+[lint.per-file-ignores]
+# 测试文件允许 lambda 赋值与 sys.path 式导入
+"backend/tests/**" = ["E731", "E402"]
+# 包入口 __init__.py 允许 re-export（F401）
+"**/__init__.py" = ["F401", "E402"]
