@@ -151,6 +151,8 @@ class Settings:
     memory_reserve_ratio: float
     memory_recent_turn_limit: int
     memory_profile_ttl_seconds: int
+    audit_log_enabled: bool
+    audit_log_retention_days: int
 
     @classmethod
     def from_env(cls, dotenv_path: Path | None = PROJECT_ROOT / ".env") -> "Settings":
@@ -287,6 +289,8 @@ class Settings:
             memory_reserve_ratio=_env_float("MEMORY_RESERVE_RATIO", 0.30),
             memory_recent_turn_limit=_env_int("MEMORY_RECENT_TURN_LIMIT", 6),
             memory_profile_ttl_seconds=_env_int("MEMORY_PROFILE_TTL_SECONDS", 1800),
+            audit_log_enabled=_env_bool("AUDIT_LOG_ENABLED", True),
+            audit_log_retention_days=_env_int("AUDIT_LOG_RETENTION_DAYS", 180),
         )
 
     @property

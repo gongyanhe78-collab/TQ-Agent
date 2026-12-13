@@ -54,6 +54,8 @@ class ServiceContainer:
     memory_service_for: Any | None = None
     conversation_memory_for: Any | None = None
     feedback_tasks_for: Any | None = None
+    audit_repository: Any | None = None
+    user_admin_repository: Any | None = None
 
 
 def build_container(settings: Settings | None = None) -> ServiceContainer:
@@ -162,6 +164,11 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
         ),
     )
 
+    # ---- 阶段4：审计日志与用户管理（RBAC 管理员接口） ----
+    from app.db.audit_repository import AuditRepository, UserAdminRepository
+    audit_repository = AuditRepository(engine)
+    user_admin_repository = UserAdminRepository(engine)
+
     # ---- P5 会话反馈引导：异步归一化"需要改进"反馈为低权限回答要求。 ----
     feedback_tasks_for = None
     if resolved.dashscope_api_key:
@@ -213,4 +220,6 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
         memory_service_for=memory_service_for,
         conversation_memory_for=conversation_memory_for,
         feedback_tasks_for=feedback_tasks_for,
+        audit_repository=audit_repository,
+        user_admin_repository=user_admin_repository,
     )
