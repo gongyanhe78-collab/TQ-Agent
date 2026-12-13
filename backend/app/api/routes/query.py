@@ -18,6 +18,7 @@ from app.api.schemas.query import QueryRequest
 from app.observability.context import set_request_context
 from app.observability.metrics import record_request
 from app.security.circuit_breaker import CircuitBreaker
+from app.security.content_safety import ContentBlockedError
 from app.security.ratelimit import RateLimitExceeded
 from app.services.query.cost_guard import CostQuotaExceeded
 
@@ -47,6 +48,8 @@ async def answer_query(payload: QueryRequest, request: Request, user: CurrentUse
     request_id = getattr(request.state, "request_id", "") or ""
     # 阶段5：限流 + 成本配额预检 + 熔断（在 current_user 校验之后、调模型之前）。
     _apply_request_guards(container, str(user["user_id"]))
+    # 阶段6：输入内容安全检查（命中敏感词直接拦截）。
+    _check_input_safety(container, payload.question)
     breaker: CircuitBreaker | None = getattr(container, "circuit_breaker", None)
     try:
         result = await asyncio.to_thread(
@@ -68,6 +71,7 @@ async def answer_query(payload: QueryRequest, request: Request, user: CurrentUse
     if breaker is not None:
         breaker.record_success("dashscope")
     _record_usage_estimate(container, str(user["user_id"]), payload.question, result)
+    _sanitize_answer_output(container, result)
     return result
 
 
@@ -92,6 +96,8 @@ async def stream_query(
     request_id = getattr(request.state, "request_id", "") or ""
     # 阶段5：限流 + 成本配额预检 + 熔断（在 current_user 校验之后、开始流式之前）。
     _apply_request_guards(container, str(user["user_id"]))
+    # 阶段6：输入内容安全检查（命中敏感词直接拦截）。
+    _check_input_safety(container, payload.question)
     cancel_event = threading.Event()
 
     events = container.supervisor.stream_answer(
@@ -114,6 +120,7 @@ async def stream_query(
             cancel_event,
             stream_started,
             breaker=getattr(container, "circuit_breaker", None),
+            content_safety=getattr(container, "content_safety", None),
         ),
         media_type="text/event-stream",
         headers={
@@ -147,11 +154,13 @@ async def _encode_sse_async(
     cancel_event: threading.Event,
     started_at: float,
     breaker: CircuitBreaker | None = None,
+    content_safety: Any | None = None,
 ) -> Any:
     """异步桥接同步事件迭代器，并在客户端断开时设置取消事件。
 
     参数说明：
         breaker: 可选熔断器；迭代正常结束记录成功，异常记录失败。
+        content_safety: 可选内容安全实例；对 answer/delta 字段做输出打码。
     """
     iterator = iter(events)
     sentinel = object()
@@ -170,6 +179,10 @@ async def _encode_sse_async(
                 break
             if request_id:
                 event = {**event, "request_id": request_id}
+            if content_safety is not None:
+                for key in ("answer", "delta"):
+                    if isinstance(event.get(key), str) and event[key]:
+                        event[key] = content_safety.sanitize_output(event[key])
             event_type = str(event.get("type") or "message")
             data = json.dumps(event, ensure_ascii=False, separators=(",", ":"))
             yield f"event: {event_type}\ndata: {data}\n\n"
@@ -245,3 +258,43 @@ def _record_usage_estimate(container: Any, user_id: str, question: str, result: 
     input_tokens = max(1, len(question) // 2)
     output_tokens = len(answer_text) // 2
     cost_guard.record_usage(user_id, input_tokens, output_tokens)
+
+
+def _check_input_safety(container: Any, question: str) -> None:
+    """阶段6：输入内容安全检查；命中敏感词抛 422。
+
+    参数说明：
+        container: 服务容器。
+        question: 用户问题原文。
+    """
+    safety = getattr(container, "content_safety", None)
+    if safety is None:
+        return
+    try:
+        safety.check_input(question)
+    except ContentBlockedError as exc:
+        from app.observability.metrics import record_content_blocked
+        record_content_blocked("input")
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "content_blocked", "message": str(exc)},
+        ) from exc
+
+
+def _sanitize_answer_output(container: Any, result: Any) -> None:
+    """阶段6：对非流式回答正文做输出打码（就地修改 result）。
+
+    参数说明：
+        container: 服务容器。
+        result: supervisor.answer 返回的响应结构。
+    """
+    safety = getattr(container, "content_safety", None)
+    if safety is None or not isinstance(result, dict):
+        return
+    answer = result.get("answer")
+    if isinstance(answer, str) and answer:
+        from app.observability.metrics import record_content_blocked
+        cleaned = safety.sanitize_output(answer)
+        if cleaned != answer:
+            record_content_blocked("output")
+            result["answer"] = cleaned

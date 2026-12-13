@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from app.observability.metrics import (
     record_budget_termination,
     record_circuit_open,
+    record_content_blocked,
     record_cost_quota_reject,
     record_memory_hit,
     record_model_call,
@@ -74,6 +75,15 @@ class MetricsRegistryTest(unittest.TestCase):
         self.assertIn('reason="daily_token"', text)
         self.assertIn("app_circuit_open_total", text)
         self.assertIn('name="dashscope"', text)
+
+    def test_content_blocked_rendered(self) -> None:
+        """阶段6新增：内容安全拦截指标应出现在输出中。"""
+        record_content_blocked("input")
+        record_content_blocked("output")
+        text = render_metrics()
+        self.assertIn("app_content_blocked_total", text)
+        self.assertIn('stage="input"', text)
+        self.assertIn('stage="output"', text)
 
 
 if __name__ == "__main__":

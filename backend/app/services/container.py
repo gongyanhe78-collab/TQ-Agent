@@ -59,6 +59,8 @@ class ServiceContainer:
     rate_limiter: Any | None = None
     cost_guard: Any | None = None
     circuit_breaker: Any | None = None
+    content_safety: Any | None = None
+    prompt_registry: Any | None = None
 
 
 def build_container(settings: Settings | None = None) -> ServiceContainer:
@@ -87,6 +89,19 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
     milvus_agent = MilvusAgent(resolved, embedding, vector, reranker)
     object_agent = ObjectAgent(resolved)
 
+    # ---- P0 数据层：SQLAlchemy 引擎（阶段7 的 Prompt 版本库依赖它）。 ----
+    from app.db.base import create_db_engine
+    engine = create_db_engine(resolved)
+
+    # 阶段7：Prompt 版本库（无 DashScope key 也创建，供 admin 管理接口使用）。
+    from app.db.prompt_repository import PromptRepository
+    from app.services.prompt_registry import PromptRegistry
+    prompt_registry = PromptRegistry(
+        PromptRepository(engine),
+        enabled=resolved.prompt_registry_enabled,
+        default_version=resolved.prompt_default_version,
+    )
+
     # Deep Agents 生产级 harness（plan + 子 Agent 委派 + 状态机图）。
     # 构建图本身不发起网络调用，仅在运行时问答用到；配置了模型才创建。
     deep_agent = None
@@ -99,20 +114,19 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
             retriever=vector,
             embedding_client=embedding,
             reranker=reranker,
+            prompt_resolver=prompt_registry,
         )
     general_agent = None
     if resolved.dashscope_api_key:
         from app.agents.harness.general_web_agent import build_general_web_agent
         general_agent = build_general_web_agent(resolved, chat)
 
-    # ---- P0 数据层：SQLAlchemy 引擎、Redis 客户端与按用户隔离的会话仓储。 ----
-    from app.db.base import create_db_engine
+    # ---- 数据层续：Redis 客户端与按用户隔离的会话仓储。 ----
     from app.db.repositories import AuthRepository
     from app.db.session_repository import SqlAlchemySessionStore
     from app.services.session_persistence import SessionPersistence
     from app.agents.supervisor.memory import ConversationMemoryManager
     from app.storage.redis.client import RedisClient
-    engine = create_db_engine(resolved)
     redis_client = RedisClient(resolved.redis_url, enabled=True)
     from app.services.query.idempotency import QueryIdempotencyRegistry
     idempotency_registry = QueryIdempotencyRegistry(
@@ -186,6 +200,13 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
         half_open_max=resolved.circuit_breaker_half_open_max,
     )
 
+    # ---- 阶段6：内容安全（输入拦截 / 输出打码） ----
+    from app.security.content_safety import ContentSafety
+    content_safety = ContentSafety(
+        enabled=resolved.content_safety_enabled,
+        action=resolved.content_safety_action,
+    )
+
     # ---- 阶段4：审计日志与用户管理（RBAC 管理员接口） ----
     from app.db.audit_repository import AuditRepository, UserAdminRepository
     audit_repository = AuditRepository(engine)
@@ -247,4 +268,6 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
         rate_limiter=rate_limiter,
         cost_guard=cost_guard,
         circuit_breaker=circuit_breaker,
+        content_safety=content_safety,
+        prompt_registry=prompt_registry,
     )

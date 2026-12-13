@@ -159,6 +159,10 @@ class Settings:
     circuit_breaker_fail_threshold: int
     circuit_breaker_open_seconds: int
     circuit_breaker_half_open_max: int
+    content_safety_enabled: bool
+    content_safety_action: str
+    prompt_registry_enabled: bool
+    prompt_default_version: str
 
     @classmethod
     def from_env(cls, dotenv_path: Path | None = PROJECT_ROOT / ".env") -> "Settings":
@@ -303,6 +307,10 @@ class Settings:
             circuit_breaker_fail_threshold=_env_int("CIRCUIT_BREAKER_FAIL_THRESHOLD", 5),
             circuit_breaker_open_seconds=_env_int("CIRCUIT_BREAKER_OPEN_SECONDS", 30),
             circuit_breaker_half_open_max=_env_int("CIRCUIT_BREAKER_HALF_OPEN_MAX", 1),
+            content_safety_enabled=_env_bool("CONTENT_SAFETY_ENABLED", True),
+            content_safety_action=_env_value("CONTENT_SAFETY_ACTION", "reject"),
+            prompt_registry_enabled=_env_bool("PROMPT_REGISTRY_ENABLED", True),
+            prompt_default_version=_env_value("PROMPT_DEFAULT_VERSION", "latest"),
         )
 
     @property

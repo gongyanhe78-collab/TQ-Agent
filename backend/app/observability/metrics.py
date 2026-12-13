@@ -20,6 +20,7 @@ _MEMORY_HITS: Counter[str] = Counter()
 _RATE_LIMIT_REJECTS: Counter[str] = Counter()
 _COST_QUOTA_REJECTS: Counter[str] = Counter()
 _CIRCUIT_OPEN: Counter[str] = Counter()
+_CONTENT_BLOCKED: Counter[str] = Counter()
 _DURATION_BUCKETS = (0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0)
 
 
@@ -37,6 +38,7 @@ def reset_metrics() -> None:
         _RATE_LIMIT_REJECTS.clear()
         _COST_QUOTA_REJECTS.clear()
         _CIRCUIT_OPEN.clear()
+        _CONTENT_BLOCKED.clear()
 
 
 def record_request(method: str, route: str, status_code: int, duration: float) -> None:
@@ -124,6 +126,12 @@ def record_circuit_open(name: str = "other") -> None:
         _CIRCUIT_OPEN[_safe_label(name)] += 1
 
 
+def record_content_blocked(stage: str = "input") -> None:
+    """记录一次内容安全拦截（input/output）。"""
+    with _LOCK:
+        _CONTENT_BLOCKED[_safe_label(stage)] += 1
+
+
 def render_metrics() -> str:
     """渲染 Prometheus exposition 文本。"""
     with _LOCK:
@@ -188,6 +196,12 @@ def render_metrics() -> str:
             "外部依赖熔断打开总数",
             ("name",),
             _CIRCUIT_OPEN,
+        ))
+        lines.extend(_render_counter(
+            "app_content_blocked_total",
+            "内容安全拦截总数",
+            ("stage",),
+            _CONTENT_BLOCKED,
         ))
         return "\n".join(lines) + "\n"
 
@@ -300,6 +314,7 @@ def _safe_label(value: object) -> str:
 __all__ = [
     "record_budget_termination",
     "record_circuit_open",
+    "record_content_blocked",
     "record_cost_quota_reject",
     "record_fallback",
     "record_model_call",
