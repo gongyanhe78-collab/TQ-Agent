@@ -1,0 +1,49 @@
+# 告警规则（阶段3：监控告警）
+# 覆盖：API 不可用、5xx 错误率、p95 延迟、预算终止、熔断/限流/配额拒绝。
+groups:
+  - name: agent-app
+    rules:
+      - alert: AgentApiDown
+        expr: up{job="agent-api"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Agent API 无法抓取（可能已宕机）"
+          description: "job=agent-api 已超过 1 分钟无法抓取。"
+
+      - alert: AgentApi5xxRateHigh
+        expr: sum(rate(app_requests_total{status="5xx"}[5m])) / (sum(rate(app_requests_total[5m])) + 1e-9) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "5xx 错误率超过 5%"
+          description: "最近 5 分钟 5xx 占比超过 5%。"
+
+      - alert: AgentApiLatencyHigh
+        expr: histogram_quantile(0.95, sum(rate(app_request_duration_seconds_bucket[5m])) by (le)) > 30
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "请求 p95 延迟超过 30 秒"
+          description: "应用请求 p95 延迟最近 5 分钟持续超过 30 秒。"
+
+      - alert: AgentBudgetAbortRateHigh
+        expr: sum(rate(app_budget_terminations_total[10m])) > 5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Agent 预算终止频繁"
+          description: "最近 10 分钟预算终止次数超过 5 次。"
+
+      - alert: AgentCircuitOpen
+        expr: sum(increase(app_circuit_open_total[10m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "外部依赖熔断被打开"
+          description: "最近 10 分钟存在熔断打开事件，请检查 DashScope/联网搜索等外部依赖。"

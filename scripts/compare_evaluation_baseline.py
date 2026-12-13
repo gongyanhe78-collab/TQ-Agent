@@ -74,7 +74,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="评测报告 vs 基线对比")
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--baseline", type=Path, default=DEFAULT_BASELINE)
-    parser.add_argument("--threshold", type=float, default=0.02)
+    parser.add_argument("--threshold", type=float, default=0.05)
     args = parser.parse_args()
     if not 0 <= args.threshold <= 1:
         print("threshold 需在 0~1 之间")

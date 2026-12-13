@@ -16,6 +16,10 @@ _MODEL_CALLS: Counter[str] = Counter()
 _MODEL_TOKENS: Counter[tuple[str, str]] = Counter()
 _FALLBACKS: Counter[tuple[str, str]] = Counter()
 _BUDGET_TERMINATIONS: Counter[str] = Counter()
+_MEMORY_HITS: Counter[str] = Counter()
+_RATE_LIMIT_REJECTS: Counter[str] = Counter()
+_COST_QUOTA_REJECTS: Counter[str] = Counter()
+_CIRCUIT_OPEN: Counter[str] = Counter()
 _DURATION_BUCKETS = (0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0)
 
 
@@ -29,6 +33,10 @@ def reset_metrics() -> None:
         _MODEL_TOKENS.clear()
         _FALLBACKS.clear()
         _BUDGET_TERMINATIONS.clear()
+        _MEMORY_HITS.clear()
+        _RATE_LIMIT_REJECTS.clear()
+        _COST_QUOTA_REJECTS.clear()
+        _CIRCUIT_OPEN.clear()
 
 
 def record_request(method: str, route: str, status_code: int, duration: float) -> None:
@@ -92,6 +100,30 @@ def record_budget_termination(reason: str) -> None:
         _BUDGET_TERMINATIONS[_safe_label(reason)] += 1
 
 
+def record_memory_hit(hit: bool) -> None:
+    """记录一次长期记忆画像缓存命中/未命中。"""
+    with _LOCK:
+        _MEMORY_HITS["hit" if hit else "miss"] += 1
+
+
+def record_rate_limit_reject(reason: str = "other") -> None:
+    """记录一次限流拒绝。"""
+    with _LOCK:
+        _RATE_LIMIT_REJECTS[_safe_label(reason)] += 1
+
+
+def record_cost_quota_reject(reason: str = "other") -> None:
+    """记录一次成本配额拒绝。"""
+    with _LOCK:
+        _COST_QUOTA_REJECTS[_safe_label(reason)] += 1
+
+
+def record_circuit_open(name: str = "other") -> None:
+    """记录一次外部依赖熔断打开。"""
+    with _LOCK:
+        _CIRCUIT_OPEN[_safe_label(name)] += 1
+
+
 def render_metrics() -> str:
     """渲染 Prometheus exposition 文本。"""
     with _LOCK:
@@ -132,6 +164,30 @@ def render_metrics() -> str:
             "预算终止总数",
             ("reason",),
             _BUDGET_TERMINATIONS,
+        ))
+        lines.extend(_render_counter(
+            "app_memory_hits_total",
+            "长期记忆画像缓存命中/未命中总数",
+            ("result",),
+            _MEMORY_HITS,
+        ))
+        lines.extend(_render_counter(
+            "app_rate_limit_rejects_total",
+            "限流拒绝总数",
+            ("reason",),
+            _RATE_LIMIT_REJECTS,
+        ))
+        lines.extend(_render_counter(
+            "app_cost_quota_rejects_total",
+            "成本配额拒绝总数",
+            ("reason",),
+            _COST_QUOTA_REJECTS,
+        ))
+        lines.extend(_render_counter(
+            "app_circuit_open_total",
+            "外部依赖熔断打开总数",
+            ("name",),
+            _CIRCUIT_OPEN,
         ))
         return "\n".join(lines) + "\n"
 
@@ -243,9 +299,13 @@ def _safe_label(value: object) -> str:
 
 __all__ = [
     "record_budget_termination",
+    "record_circuit_open",
+    "record_cost_quota_reject",
     "record_fallback",
     "record_model_call",
     "record_request",
+    "record_memory_hit",
+    "record_rate_limit_reject",
     "record_route",
     "render_metrics",
     "reset_metrics",

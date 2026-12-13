@@ -1,0 +1,22 @@
+# Alertmanager 配置（阶段3：监控告警）
+# 路由到 webhook（钉钉/企业微信/邮件均可，通过环境变量 ALERT_WEBHOOK_URL 注入地址）。
+global:
+  resolve_timeout: 5m
+
+route:
+  receiver: "default-webhook"
+  group_by: ["alertname"]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    - matchers:
+        - severity="critical"
+      receiver: "default-webhook"
+      continue: true
+
+receivers:
+  - name: "default-webhook"
+    webhook_configs:
+      - url: "http://127.0.0.1:9099/hook"
+        send_resolved: true

@@ -6,6 +6,7 @@ import logging
 import re
 from typing import Any
 
+from app.observability.metrics import record_memory_hit
 from app.db.base import utc_now
 
 LOGGER = logging.getLogger("uvicorn.error")
@@ -97,7 +98,9 @@ class MemoryService:
         """把当前用户记忆上下文压缩为回答前缀文本；Redis 画像缓存优先。"""
         cached = self._profile_cache_get(user_id)
         if cached is not None:
+            record_memory_hit(True)
             return cached
+        record_memory_hit(False)
         text = self._profile_text(user_id, limit=limit)
         self._profile_cache_set(user_id, text)
         return text

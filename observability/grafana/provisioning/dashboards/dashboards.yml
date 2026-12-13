@@ -1,0 +1,11 @@
+# Grafana 看板预置目录
+apiVersion: 1
+providers:
+  - name: agent-app
+    orgId: 1
+    folder: ""
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    options:
+      path: /var/lib/grafana/dashboards

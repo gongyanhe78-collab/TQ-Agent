@@ -10,7 +10,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from app.observability.metrics import (
     record_budget_termination,
+    record_circuit_open,
+    record_cost_quota_reject,
+    record_memory_hit,
     record_model_call,
+    record_rate_limit_reject,
     record_request,
     record_route,
     render_metrics,
@@ -50,6 +54,26 @@ class MetricsRegistryTest(unittest.TestCase):
         self.assertIn('method="OTHER"', text)
         self.assertIn('route="other"', text)
         self.assertIn('status="unknown"', text)
+
+    def test_stage3_security_metrics_rendered(self) -> None:
+        """阶段3新增：记忆命中/限流/配额/熔断指标应出现在输出中。"""
+        record_memory_hit(True)
+        record_memory_hit(False)
+        record_rate_limit_reject("per_minute")
+        record_cost_quota_reject("daily_token")
+        record_circuit_open("dashscope")
+
+        text = render_metrics()
+
+        self.assertIn("app_memory_hits_total", text)
+        self.assertIn('result="hit"', text)
+        self.assertIn('result="miss"', text)
+        self.assertIn("app_rate_limit_rejects_total", text)
+        self.assertIn('reason="per_minute"', text)
+        self.assertIn("app_cost_quota_rejects_total", text)
+        self.assertIn('reason="daily_token"', text)
+        self.assertIn("app_circuit_open_total", text)
+        self.assertIn('name="dashscope"', text)
 
 
 if __name__ == "__main__":

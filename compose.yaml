@@ -305,6 +305,60 @@ services:
     restart: unless-stopped
     networks:
       - risk-stack
+  # ===== 监控告警：Prometheus / Grafana / Alertmanager（阶段3）=====
+  # Prometheus：抓取 api:8000/metrics，UI: http://localhost:9090
+  prometheus:
+    image: prom/prometheus:v2.53.0
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--web.enable-lifecycle"
+    ports:
+      - "${PROMETHEUS_PORT:-9090}:9090"
+    volumes:
+      - ./observability/prometheus:/etc/prometheus:ro
+      - risk-prometheus-data:/prometheus
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - risk-stack
+
+  # Grafana：可视化看板，UI: http://localhost:3002（避开 attu 的 3000），默认 admin/admin123
+  grafana:
+    image: grafana/grafana:11.2.0
+    ports:
+      - "${GRAFANA_PORT:-3002}:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin123}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/agent-app.json
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - risk-grafana-data:/var/lib/grafana
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+    networks:
+      - risk-stack
+
+  # Alertmanager：告警路由，UI: http://localhost:9093
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    command:
+      - "--config.file=/etc/alertmanager/alertmanager.yml"
+      - "--storage.path=/alertmanager"
+    ports:
+      - "${ALERTMANAGER_PORT:-9093}:9093"
+    volumes:
+      - ./observability/alertmanager:/etc/alertmanager:ro
+    restart: unless-stopped
+    networks:
+      - risk-stack
+
   # ===== 应用服务：迁移 / 后端 API / 前端（镜像统一在本 compose 管理）=====
   # 一次性迁移容器：先升级数据库结构，成功后 api 才启动。
   migrate:
@@ -372,6 +426,8 @@ volumes:
   risk-langfuse-redis-data:
   risk-zookeeper-data:
   risk-zookeeper-datalog:
+  risk-prometheus-data:
+  risk-grafana-data:
 
 networks:
   risk-stack:
