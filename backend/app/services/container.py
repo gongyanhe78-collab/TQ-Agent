@@ -56,6 +56,9 @@ class ServiceContainer:
     feedback_tasks_for: Any | None = None
     audit_repository: Any | None = None
     user_admin_repository: Any | None = None
+    rate_limiter: Any | None = None
+    cost_guard: Any | None = None
+    circuit_breaker: Any | None = None
 
 
 def build_container(settings: Settings | None = None) -> ServiceContainer:
@@ -164,6 +167,25 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
         ),
     )
 
+    # ---- 阶段5：限流 / 成本配额 / 熔断降级 ----
+    from app.security.circuit_breaker import CircuitBreaker
+    from app.security.ratelimit import RateLimiter
+    from app.services.query.cost_guard import CostGuard
+    rate_limiter = RateLimiter(
+        redis_client,
+        limit_per_minute=resolved.rate_limit_per_minute,
+    )
+    cost_guard = CostGuard(
+        redis_client,
+        daily_quota=resolved.token_quota_daily_per_user,
+        over_limit_action=resolved.cost_over_limit_action,
+    )
+    circuit_breaker = CircuitBreaker(
+        fail_threshold=resolved.circuit_breaker_fail_threshold,
+        open_seconds=resolved.circuit_breaker_open_seconds,
+        half_open_max=resolved.circuit_breaker_half_open_max,
+    )
+
     # ---- 阶段4：审计日志与用户管理（RBAC 管理员接口） ----
     from app.db.audit_repository import AuditRepository, UserAdminRepository
     audit_repository = AuditRepository(engine)
@@ -222,4 +244,7 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
         feedback_tasks_for=feedback_tasks_for,
         audit_repository=audit_repository,
         user_admin_repository=user_admin_repository,
+        rate_limiter=rate_limiter,
+        cost_guard=cost_guard,
+        circuit_breaker=circuit_breaker,
     )

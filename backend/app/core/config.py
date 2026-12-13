@@ -153,6 +153,12 @@ class Settings:
     memory_profile_ttl_seconds: int
     audit_log_enabled: bool
     audit_log_retention_days: int
+    rate_limit_per_minute: int
+    token_quota_daily_per_user: int
+    cost_over_limit_action: str
+    circuit_breaker_fail_threshold: int
+    circuit_breaker_open_seconds: int
+    circuit_breaker_half_open_max: int
 
     @classmethod
     def from_env(cls, dotenv_path: Path | None = PROJECT_ROOT / ".env") -> "Settings":
@@ -291,6 +297,12 @@ class Settings:
             memory_profile_ttl_seconds=_env_int("MEMORY_PROFILE_TTL_SECONDS", 1800),
             audit_log_enabled=_env_bool("AUDIT_LOG_ENABLED", True),
             audit_log_retention_days=_env_int("AUDIT_LOG_RETENTION_DAYS", 180),
+            rate_limit_per_minute=_env_int("RATE_LIMIT_PER_MINUTE", 30),
+            token_quota_daily_per_user=_env_int("TOKEN_QUOTA_DAILY_PER_USER", 200000),
+            cost_over_limit_action=_env_value("COST_OVER_LIMIT_ACTION", "downgrade"),
+            circuit_breaker_fail_threshold=_env_int("CIRCUIT_BREAKER_FAIL_THRESHOLD", 5),
+            circuit_breaker_open_seconds=_env_int("CIRCUIT_BREAKER_OPEN_SECONDS", 30),
+            circuit_breaker_half_open_max=_env_int("CIRCUIT_BREAKER_HALF_OPEN_MAX", 1),
         )
 
     @property

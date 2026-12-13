@@ -9,7 +9,7 @@ import time
 from collections.abc import Iterator
 from typing import Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 
 from app.api.dependencies import CurrentUserDep
 from fastapi.responses import StreamingResponse
@@ -17,6 +17,9 @@ from fastapi.responses import StreamingResponse
 from app.api.schemas.query import QueryRequest
 from app.observability.context import set_request_context
 from app.observability.metrics import record_request
+from app.security.circuit_breaker import CircuitBreaker
+from app.security.ratelimit import RateLimitExceeded
+from app.services.query.cost_guard import CostQuotaExceeded
 
 router = APIRouter(prefix="/api/query", tags=["query"])
 
@@ -42,18 +45,30 @@ async def answer_query(payload: QueryRequest, request: Request, user: CurrentUse
     )
     filters = payload.filters.to_domain() if payload.filters else None
     request_id = getattr(request.state, "request_id", "") or ""
-    return await asyncio.to_thread(
-        container.supervisor.answer,
-        payload.question,
-        filters=filters,
-        top_k=payload.top_k,
-        request_id=request_id,
-        session_id=payload.session_id,
-        user_id=str(user["user_id"]),
-        idempotency_key=payload.idempotency_key,
-        regenerate_from_message_id=payload.regenerate_from_message_id,
-        regeneration_instruction=payload.regeneration_instruction,
-    )
+    # 阶段5：限流 + 成本配额预检 + 熔断（在 current_user 校验之后、调模型之前）。
+    _apply_request_guards(container, str(user["user_id"]))
+    breaker: CircuitBreaker | None = getattr(container, "circuit_breaker", None)
+    try:
+        result = await asyncio.to_thread(
+            container.supervisor.answer,
+            payload.question,
+            filters=filters,
+            top_k=payload.top_k,
+            request_id=request_id,
+            session_id=payload.session_id,
+            user_id=str(user["user_id"]),
+            idempotency_key=payload.idempotency_key,
+            regenerate_from_message_id=payload.regenerate_from_message_id,
+            regeneration_instruction=payload.regeneration_instruction,
+        )
+    except Exception:
+        if breaker is not None:
+            breaker.record_failure("dashscope")
+        raise
+    if breaker is not None:
+        breaker.record_success("dashscope")
+    _record_usage_estimate(container, str(user["user_id"]), payload.question, result)
+    return result
 
 
 @router.post("/stream")
@@ -75,6 +90,8 @@ async def stream_query(
     )
     filters = payload.filters.to_domain() if payload.filters else None
     request_id = getattr(request.state, "request_id", "") or ""
+    # 阶段5：限流 + 成本配额预检 + 熔断（在 current_user 校验之后、开始流式之前）。
+    _apply_request_guards(container, str(user["user_id"]))
     cancel_event = threading.Event()
 
     events = container.supervisor.stream_answer(
@@ -96,6 +113,7 @@ async def stream_query(
             request_id,
             cancel_event,
             stream_started,
+            breaker=getattr(container, "circuit_breaker", None),
         ),
         media_type="text/event-stream",
         headers={
@@ -128,8 +146,13 @@ async def _encode_sse_async(
     request_id: str,
     cancel_event: threading.Event,
     started_at: float,
+    breaker: CircuitBreaker | None = None,
 ) -> Any:
-    """异步桥接同步事件迭代器，并在客户端断开时设置取消事件。"""
+    """异步桥接同步事件迭代器，并在客户端断开时设置取消事件。
+
+    参数说明：
+        breaker: 可选熔断器；迭代正常结束记录成功，异常记录失败。
+    """
     iterator = iter(events)
     sentinel = object()
 
@@ -151,9 +174,17 @@ async def _encode_sse_async(
             data = json.dumps(event, ensure_ascii=False, separators=(",", ":"))
             yield f"event: {event_type}\ndata: {data}\n\n"
     except asyncio.CancelledError:
+        if breaker is not None:
+            breaker.record_failure("dashscope")
         cancel_event.set()
         raise
+    except Exception:
+        if breaker is not None:
+            breaker.record_failure("dashscope")
+        raise
     finally:
+        if breaker is not None:
+            breaker.record_success("dashscope")
         cancel_event.set()
         record_request(
             "POST",
@@ -161,3 +192,56 @@ async def _encode_sse_async(
             200,
             time.perf_counter() - started_at,
         )
+
+
+def _apply_request_guards(container: Any, user_id: str) -> None:
+    """阶段5：限流、成本配额、熔断三项预检；违规直接抛 HTTPException。
+
+    参数说明：
+        container: 服务容器。
+        user_id: 当前用户编号。
+    """
+    rate_limiter = getattr(container, "rate_limiter", None)
+    if rate_limiter is not None:
+        try:
+            rate_limiter.check(user_id)
+        except RateLimitExceeded as exc:
+            raise HTTPException(
+                status_code=429,
+                detail={"code": "rate_limit_exceeded", "message": str(exc)},
+            ) from exc
+    cost_guard = getattr(container, "cost_guard", None)
+    if cost_guard is not None:
+        try:
+            cost_guard.check_quota(user_id)
+        except CostQuotaExceeded as exc:
+            raise HTTPException(
+                status_code=429,
+                detail={"code": "quota_exceeded", "message": str(exc)},
+            ) from exc
+    breaker: CircuitBreaker | None = getattr(container, "circuit_breaker", None)
+    if breaker is not None and not breaker.allow("dashscope"):
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "circuit_open", "message": "外部模型服务暂不可用，请稍后再试"},
+        )
+
+
+def _record_usage_estimate(container: Any, user_id: str, question: str, result: Any) -> None:
+    """阶段5：按问题与回答长度估算 token 用量并累加到当日配额（尽力而为）。
+
+    参数说明：
+        container: 服务容器。
+        user_id: 当前用户编号。
+        question: 用户问题原文。
+        result: supervisor.answer 返回的响应结构。
+    """
+    cost_guard = getattr(container, "cost_guard", None)
+    if cost_guard is None:
+        return
+    answer_text = ""
+    if isinstance(result, dict):
+        answer_text = str(result.get("answer") or "")
+    input_tokens = max(1, len(question) // 2)
+    output_tokens = len(answer_text) // 2
+    cost_guard.record_usage(user_id, input_tokens, output_tokens)

@@ -144,6 +144,58 @@ class RedisClient:
             self._degrade("lrange_json", exc)
             return []
 
+    def incr(self, key: str, ttl_seconds: int | None = None) -> int:
+        """原子自增（可选 TTL，仅首次设置）；失败降级返回 0。
+
+        参数说明：
+            key: Redis 键。
+            ttl_seconds: 窗口有效期；为 None 时永不过期。
+        返回：
+            自增后的计数值；Redis 不可用时返回 0。
+        """
+        client = self._get_client()
+        if client is None:
+            return 0
+        try:
+            if ttl_seconds:
+                # Lua 脚本保证 INCR+EXPIRE 原子性，且只对首个请求设置过期。
+                script = (
+                    "local c = redis.call('INCR', KEYS[1])\n"
+                    "if c == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end\n"
+                    "return c"
+                )
+                return int(client.eval(script, 1, key, int(ttl_seconds)))
+            return int(client.incr(key))
+        except Exception as exc:
+            self._degrade("incr", exc)
+            return 0
+
+    def incrby(self, key: str, amount: int, ttl_seconds: int | None = None) -> int:
+        """按指定数量原子自增（可选 TTL）；失败降级返回 0。
+
+        参数说明：
+            key: Redis 键。
+            amount: 增加的数量（token 用量等）。
+            ttl_seconds: 窗口有效期；为 None 时永不过期。
+        返回：
+            自增后的计数值；Redis 不可用时返回 0。
+        """
+        client = self._get_client()
+        if client is None:
+            return 0
+        try:
+            if ttl_seconds:
+                script = (
+                    "local c = redis.call('INCRBY', KEYS[1], tonumber(ARGV[1]))\n"
+                    "if c == ARGV[1] then redis.call('EXPIRE', KEYS[1], ARGV[2]) end\n"
+                    "return c"
+                )
+                return int(client.eval(script, 1, key, int(amount), int(ttl_seconds)))
+            return int(client.incrby(key, int(amount)))
+        except Exception as exc:
+            self._degrade("incrby", exc)
+            return 0
+
     def delete(self, key: str) -> bool:
         """删除键；失败返回 False。"""
         client = self._get_client()
