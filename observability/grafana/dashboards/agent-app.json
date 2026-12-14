@@ -40,6 +40,10 @@
           "displayMode": "list",
           "placement": "bottom",
           "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
         }
       },
       "targets": [
@@ -50,7 +54,7 @@
         }
       ],
       "title": "请求速率 (QPS)",
-      "type": "graph"
+      "type": "timeseries"
     },
     {
       "datasource": {
@@ -84,6 +88,10 @@
           "displayMode": "list",
           "placement": "bottom",
           "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
         }
       },
       "targets": [
@@ -94,7 +102,7 @@
         }
       ],
       "title": "5xx 错误率",
-      "type": "graph"
+      "type": "timeseries"
     },
     {
       "datasource": {
@@ -128,6 +136,10 @@
           "displayMode": "list",
           "placement": "bottom",
           "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
         }
       },
       "targets": [
@@ -138,7 +150,7 @@
         }
       ],
       "title": "请求延迟 p95",
-      "type": "graph"
+      "type": "timeseries"
     },
     {
       "datasource": {
@@ -172,6 +184,10 @@
           "displayMode": "list",
           "placement": "bottom",
           "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
         }
       },
       "targets": [
@@ -182,7 +198,7 @@
         }
       ],
       "title": "请求延迟 p99",
-      "type": "graph"
+      "type": "timeseries"
     },
     {
       "datasource": {
@@ -216,6 +232,10 @@
           "displayMode": "list",
           "placement": "bottom",
           "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
         }
       },
       "targets": [
@@ -226,7 +246,7 @@
         }
       ],
       "title": "模型 Token 用量",
-      "type": "graph"
+      "type": "timeseries"
     },
     {
       "datasource": {
@@ -260,6 +280,10 @@
           "displayMode": "list",
           "placement": "bottom",
           "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
         }
       },
       "targets": [
@@ -270,7 +294,7 @@
         }
       ],
       "title": "记忆画像命中率",
-      "type": "graph"
+      "type": "timeseries"
     },
     {
       "datasource": {
@@ -304,6 +328,10 @@
           "displayMode": "list",
           "placement": "bottom",
           "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
         }
       },
       "targets": [
@@ -314,7 +342,7 @@
         }
       ],
       "title": "预算终止/熔断/限流/配额",
-      "type": "graph"
+      "type": "timeseries"
     },
     {
       "datasource": {
@@ -348,6 +376,10 @@
           "displayMode": "list",
           "placement": "bottom",
           "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
         }
       },
       "targets": [
@@ -358,7 +390,7 @@
         }
       ],
       "title": "Agent 路由分布",
-      "type": "graph"
+      "type": "timeseries"
     }
   ],
   "refresh": "30s",
