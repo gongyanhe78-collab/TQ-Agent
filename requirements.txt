@@ -27,3 +27,5 @@ argon2-cffi==25.1.0
 
 # 消息导出 PDF（纯 Python 排版，内置中文 CID 字体；本地可走 Edge headless 增强）
 reportlab==4.2.2
+
+# 阶段12：MCP 工具生态（可选依赖，MCP_ENABLED=0 默认不启用；启用需 pip install "mcp<2"）

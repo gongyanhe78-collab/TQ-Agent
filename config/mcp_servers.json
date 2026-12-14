@@ -1,0 +1,14 @@
+{
+  "servers": [
+    {
+      "name": "time_weather",
+      "transport": "stdio",
+      "command": [
+        "python",
+        "scripts/mcp_servers/time_server.py"
+      ],
+      "enabled": true,
+      "description": "示例 MCP server：提供当前时间与示例天气查询工具（演示数据）"
+    }
+  ]
+}

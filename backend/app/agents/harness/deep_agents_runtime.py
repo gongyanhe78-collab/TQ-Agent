@@ -494,6 +494,10 @@ def build_production_agent(
         retriever=retriever,
         reranker=reranker,
     )
+    # 阶段12：统一工具注册表——自建工具 + MCP 工具（外部 MCP 失败自动隔离）。
+    from app.agents.tools.registry import build_tool_registry
+    runtime_tools = build_tool_registry(settings, runtime_tools).all_tools()
+
     subagents = build_subagent_specs(settings, runtime_tools)
     # 每个子 Agent 绑定子模型（qwen3.7-flash），主 Agent 用 supervisor_model（qwen3.8-flash）。
     subagents = [

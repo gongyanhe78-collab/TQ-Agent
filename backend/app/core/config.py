@@ -163,6 +163,8 @@ class Settings:
     content_safety_action: str
     prompt_registry_enabled: bool
     prompt_default_version: str
+    mcp_enabled: bool
+    mcp_servers_path: Path
 
     @classmethod
     def from_env(cls, dotenv_path: Path | None = PROJECT_ROOT / ".env") -> "Settings":
@@ -311,6 +313,8 @@ class Settings:
             content_safety_action=_env_value("CONTENT_SAFETY_ACTION", "reject"),
             prompt_registry_enabled=_env_bool("PROMPT_REGISTRY_ENABLED", True),
             prompt_default_version=_env_value("PROMPT_DEFAULT_VERSION", "latest"),
+            mcp_enabled=_env_bool("MCP_ENABLED", False),
+            mcp_servers_path=Path(_env_value("MCP_SERVERS_PATH", str(PROJECT_ROOT / "config" / "mcp_servers.json"))),
         )
 
     @property
