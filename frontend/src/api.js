@@ -434,3 +434,59 @@ export const downloadDashboardFile = async (downloadPath) => {
   URL.revokeObjectURL(objectUrl);
   return blob;
 };
+
+// ---------- 管理员后台接口（/api/admin/*，需 admin/super_admin 角色） ----------
+// 统一走 authFetch：自动带 Bearer 与 401 刷新重试；403 由后端返回并抛错。
+
+export const fetchAdminUsers = async ({ keyword = "", limit = 50, offset = 0 } = {}) => {
+  const params = new URLSearchParams({ limit, offset });
+  if (keyword) params.set("keyword", keyword);
+  return authFetch(`/admin/users?${params.toString()}`);
+};
+
+export const updateAdminUserRole = async (userId, role) =>
+  authFetch(`/admin/users/${userId}/role`, { method: "PATCH", body: { role } });
+
+export const updateAdminUserStatus = async (userId, status) =>
+  authFetch(`/admin/users/${userId}/status`, { method: "PATCH", body: { status } });
+
+export const fetchAdminAuditLogs = async ({ user_id = "", action = "", limit = 50, offset = 0 } = {}) => {
+  const params = new URLSearchParams({ limit, offset });
+  if (user_id) params.set("user_id", user_id);
+  if (action) params.set("action", action);
+  return authFetch(`/admin/audit-logs?${params.toString()}`);
+};
+
+export const fetchAdminMemories = async ({ limit = 50, offset = 0 } = {}) =>
+  authFetch(`/admin/memories?limit=${limit}&offset=${offset}`);
+
+export const deleteAdminMemory = async (userId) =>
+  authFetch(`/admin/memories/${userId}`, { method: "DELETE" });
+
+export const fetchAdminPrompts = async () => authFetch("/admin/prompts");
+
+export const fetchAdminPromptVersions = async (name) =>
+  authFetch(`/admin/prompts/${encodeURIComponent(name)}`);
+
+export const publishAdminPrompt = async (name, content, params = {}) =>
+  authFetch(`/admin/prompts/${encodeURIComponent(name)}/versions`, {
+    method: "POST",
+    body: { content, params },
+  });
+
+export const rollbackAdminPrompt = async (name, version) =>
+  authFetch(`/admin/prompts/${encodeURIComponent(name)}/rollback`, {
+    method: "POST",
+    body: { version },
+  });
+
+export const setAdminPromptAb = async (name, abSplit) =>
+  authFetch(`/admin/prompts/${encodeURIComponent(name)}/ab`, {
+    method: "PATCH",
+    body: { ab_split: abSplit },
+  });
+
+export const fetchAdminEvalTrends = async (limit = 50) =>
+  authFetch(`/admin/evals/trends?limit=${limit}`);
+
+export const fetchAdminMetricsSummary = async () => authFetch("/admin/metrics/summary");

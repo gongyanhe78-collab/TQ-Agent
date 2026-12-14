@@ -18,6 +18,7 @@
         :user="user"
         @logout="handleLogout"
         @memories="memoryDialogVisible = true"
+        @admin="handleAdmin"
       />
       <ChatPanel
         :messages="displayMessages"
@@ -41,6 +42,7 @@ import ChatPanel from "../components/ChatPanel.vue";
 import SessionList from "../components/SessionList.vue";
 import LoginScreen from "../components/auth/LoginScreen.vue";
 import UserMenu from "../components/auth/UserMenu.vue";
+import router from "../router";
 import MemoryManager from "../components/MemoryManager.vue";
 import { useAuthSession } from "../components/auth/useAuthSession";
 import { buildDisplayedMessages, resolveVersionGroup } from "../messageVersions";
@@ -78,6 +80,11 @@ let userStopped = false;
 onMounted(() => {
   loadSessions();
 });
+
+// 进入管理员后台（App 级路由守卫会再次校验角色）。
+const handleAdmin = () => {
+  router.push("/admin");
+};
 
 const handleLogout = async () => {
   abortActiveStream();

@@ -7,6 +7,7 @@
     </button>
     <template #dropdown>
       <el-dropdown-menu>
+        <el-dropdown-item v-if="isAdmin" command="admin" :icon="Setting">管理后台</el-dropdown-item>
         <el-dropdown-item command="memories" :icon="Memo">记忆管理</el-dropdown-item>
         <el-dropdown-item command="logout" :icon="SwitchButton">退出登录</el-dropdown-item>
       </el-dropdown-menu>
@@ -16,7 +17,8 @@
 
 <script setup>
 import { computed } from "vue";
-import { ArrowDown, Memo, SwitchButton } from "@element-plus/icons-vue";
+import { ArrowDown, Memo, Setting, SwitchButton } from "@element-plus/icons-vue";
+import { isAdminUser } from "./authStore";
 
 const props = defineProps({
   user: {
@@ -25,12 +27,15 @@ const props = defineProps({
   },
 });
 
-const emit = defineEmits(["logout"]);
+const emit = defineEmits(["logout", "memories", "admin"]);
 const username = computed(() => String(props.user?.username || "当前用户"));
 const initial = computed(() => username.value.slice(0, 1).toUpperCase());
+// 管理员入口：优先看组件传入的 user，未传入时读全局登录态（ChatView 实例的 user 可能为空）。
+const isAdmin = computed(() => isAdminUser(props.user) || isAdminUser());
 
 const handleCommand = (command) => {
   if (command === "memories") emit("memories");
+  if (command === "admin") emit("admin");
   if (command === "logout") emit("logout");
 };
 </script>
