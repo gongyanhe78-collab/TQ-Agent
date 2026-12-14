@@ -23,6 +23,7 @@ from app.api.routes.dashboard import router as dashboard_router
 from app.api.routes.memories import router as memories_router
 from app.api.routes.admin import router as admin_router
 from app.api.routes.prompts import router as prompts_router
+from app.api.routes.admin_metrics import router as admin_metrics_router
 from app.agents.smart_case_match.router import router as smart_case_match_router
 from app.core.config import Settings
 from app.core.langfuse import get_langfuse, set_request_id
@@ -76,6 +77,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(memories_router)
     app.include_router(admin_router)
     app.include_router(prompts_router)
+    app.include_router(admin_metrics_router)
 
     @app.middleware("http")
     async def trace_middleware(

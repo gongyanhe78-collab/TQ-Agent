@@ -77,6 +77,7 @@ class Settings:
             Langfuse 可观测性配置；同时有 public/secret key 时启用埋点。
         langfuse_a_route_enabled: Langfuse 开启时是否启用 A 路线
             （LangChain callback 自动展开 Deep Agents 图内部 span）。
+        prometheus_url/alertmanager_url: 管理员总览指标摘要使用的监控服务地址（容器内网）。
     """
 
     project_root: Path
@@ -165,6 +166,8 @@ class Settings:
     prompt_default_version: str
     mcp_enabled: bool
     mcp_servers_path: Path
+    prometheus_url: str
+    alertmanager_url: str
 
     @classmethod
     def from_env(cls, dotenv_path: Path | None = PROJECT_ROOT / ".env") -> "Settings":
@@ -315,6 +318,8 @@ class Settings:
             prompt_default_version=_env_value("PROMPT_DEFAULT_VERSION", "latest"),
             mcp_enabled=_env_bool("MCP_ENABLED", False),
             mcp_servers_path=Path(_env_value("MCP_SERVERS_PATH", str(PROJECT_ROOT / "config" / "mcp_servers.json"))),
+            prometheus_url=_env_value("PROMETHEUS_URL", "http://prometheus:9090"),
+            alertmanager_url=_env_value("ALERTMANAGER_URL", "http://alertmanager:9093"),
         )
 
     @property
