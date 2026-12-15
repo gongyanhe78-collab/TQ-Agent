@@ -29,6 +29,9 @@ class DashScopeChatModel(BaseChatModel):
     temperature: float = 0.1
     bound_tools: list[Any] | None = None
     model: Optional[str] = None
+    # 模型角色：chat（子 Agent/普通对话，读请求级 chat 槽位灰度）或
+    # supervisor（主 Agent，读 supervisor 槽位灰度）。默认 chat 保持兼容。
+    model_role: str = "chat"
 
     @property
     def _llm_type(self) -> str:
@@ -75,6 +78,7 @@ class DashScopeChatModel(BaseChatModel):
             tools=tools,
             temperature=self.temperature,
             model=self.model,
+            role=self.model_role,
         )
         content = result.get("content") or ""
         raw_tool_calls = result.get("tool_calls") or []
@@ -135,6 +139,7 @@ class DashScopeChatModel(BaseChatModel):
             tools=tools,
             temperature=self.temperature,
             model=self.model,
+            role=self.model_role,
         ):
             content = str(chunk.get("content") or "")
             tool_call_deltas = chunk.get("tool_calls") or []

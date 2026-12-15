@@ -32,7 +32,7 @@ class FakeStreamingClient:
         self.error_after = error_after
         self.stream_calls = 0
 
-    def stream_chat(self, messages, tools=None, temperature=0.1, model=None):
+    def stream_chat(self, messages, tools=None, temperature=0.1, model=None, **kwargs):
         """产出预置块，并支持在固定位置模拟网络中断。"""
         self.stream_calls += 1
         for index, chunk in enumerate(self.chunks):

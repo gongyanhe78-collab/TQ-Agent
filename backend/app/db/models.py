@@ -307,6 +307,7 @@ class PromptTemplate(Base):
         params: 渲染变量示例/默认值。
         enabled: 当前启用版本标记（每个 name 同时只有一个）。
         ab_split: A/B 时 B 版流量比例（0~1），NULL 表示全量 A。
+        ab_b_version: A/B 时 B 桶流量使用的版本号；NULL 表示未启用 A/B。
         created_by: 创建者用户编号（可为空）。
     """
 
@@ -323,6 +324,7 @@ class PromptTemplate(Base):
     params: Mapped[dict[str, Any]] = mapped_column(json_type(), default=dict)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     ab_split: Mapped[float | None] = mapped_column(Float, nullable=True)
+    ab_b_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 

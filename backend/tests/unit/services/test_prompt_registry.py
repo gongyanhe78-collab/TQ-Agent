@@ -8,7 +8,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, delete
+from sqlalchemy.orm import Session
 
 from app.db.base import Base
 from app.db.prompt_repository import PromptRepository
@@ -57,13 +58,70 @@ class PromptRegistryTestCase(unittest.TestCase):
 
     def test_ab_variant(self) -> None:
         """ab_split 比例下按 request_id 稳定分桶。"""
-        self.repo.set_ab_split("supervisor.main", 1.0)
+        self.repo.set_ab_split("supervisor.main", 1.0, b_version=1)
         self.assertEqual(self.registry.resolve_ab_variant("req-1", "supervisor.main"), "B")
         self.repo.set_ab_split("supervisor.main", 0.0)
         self.assertEqual(self.registry.resolve_ab_variant("req-1", "supervisor.main"), "A")
         # 无 ab_split 时全量 A
         self.repo.set_ab_split("supervisor.main", None)
         self.assertEqual(self.registry.resolve_ab_variant("req-1", "supervisor.main"), "A")
+
+    def test_ab_b_version_validation(self) -> None:
+        """启用 A/B 必须指定存在的 b_version；0 比例/清除无需 b_version。"""
+        with self.assertRaises(ValueError):
+            self.repo.set_ab_split("supervisor.main", 0.5)
+        with self.assertRaises(ValueError):
+            self.repo.set_ab_split("supervisor.main", 0.5, b_version=99)
+        # 0 比例与 None 均视为关闭 A/B，不要求 b_version。
+        row = self.repo.set_ab_split("supervisor.main", 0.0)
+        self.assertEqual(row["ab_split"], 0.0)
+        self.assertIsNone(row["ab_b_version"])
+
+    def test_get_prompt_ab_full_b(self) -> None:
+        """ab_split=1 且指定 B 版时全部请求走 B 版内容。"""
+        self.registry.publish_prompt("supervisor.main", "B 版提示词", params={})
+        self.repo.set_ab_split("supervisor.main", 1.0, b_version=2)
+        template = self.registry.get_prompt_ab("supervisor.main", "req-any")
+        self.assertEqual(template["version"], 2)
+        self.assertEqual(template["content"], "B 版提示词")
+        self.assertEqual(template["ab_bucket"], "B")
+
+    def test_get_prompt_ab_split_distribution(self) -> None:
+        """ab_split=0.5 时不同 request_id 分到 A/B 两桶，同一 request_id 恒定同桶。"""
+        self.registry.publish_prompt("supervisor.main", "B 版提示词", params={})
+        self.repo.set_ab_split("supervisor.main", 0.5, b_version=2)
+        buckets = set()
+        for i in range(60):
+            template = self.registry.get_prompt_ab("supervisor.main", f"req-{i}")
+            buckets.add(template["ab_bucket"])
+        self.assertIn("A", buckets)
+        self.assertIn("B", buckets)
+        # 同一 request_id 恒同桶。
+        self.assertEqual(
+            self.registry.get_prompt_ab("supervisor.main", "req-fixed")["ab_bucket"],
+            self.registry.get_prompt_ab("supervisor.main", "req-fixed")["ab_bucket"],
+        )
+
+    def test_get_prompt_ab_no_config_returns_enabled(self) -> None:
+        """未启用 A/B 时返回当前启用版本（等价 get_prompt）。"""
+        template = self.registry.get_prompt_ab("supervisor.main", "req-1")
+        self.assertEqual(template["version"], 1)
+        self.assertNotIn("ab_bucket", template)
+
+    def test_get_prompt_ab_b_missing_fallback_to_a(self) -> None:
+        """B 版缺失（版本被删）时回退 A 版，保证可用。"""
+        self.registry.publish_prompt("supervisor.main", "B 版提示词", params={})
+        # 回滚到 v1（启用版本为 v1），A/B 指定 B 版为 v2（非启用版本）。
+        self.registry.rollback_prompt("supervisor.main", 1)
+        self.repo.set_ab_split("supervisor.main", 1.0, b_version=2)
+        # 模拟 B 版被删：直接删除 v2 行（SQLite 内存库）。
+        from app.db.models import PromptTemplate
+        with Session(self.engine) as session:
+            session.execute(delete(PromptTemplate).where(PromptTemplate.version == 2))
+            session.commit()
+        template = self.registry.get_prompt_ab("supervisor.main", "req-1")
+        self.assertEqual(template["version"], 1)
+        self.assertEqual(template["ab_bucket"], "A")
 
     def test_seed_if_missing(self) -> None:
         """种子写入只补缺失模板，已存在不覆盖。"""

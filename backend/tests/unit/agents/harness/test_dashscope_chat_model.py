@@ -40,12 +40,12 @@ class FakeChatClient:
         self.calls: list[dict] = []
         self.stream_chunks: list[dict] | None = None
 
-    def chat(self, messages, tools=None, temperature=0.1, model=None):
+    def chat(self, messages, tools=None, temperature=0.1, model=None, role=None):
         """记录入参并返回预设结果。"""
-        self.calls.append({"messages": messages, "tools": tools, "model": model})
+        self.calls.append({"messages": messages, "tools": tools, "model": model, "role": role})
         return {"content": self.content, "tool_calls": self.tool_calls}
 
-    def stream_chat(self, messages, tools=None, temperature=0.1, model=None):
+    def stream_chat(self, messages, tools=None, temperature=0.1, model=None, role=None):
         """模拟流式增量；未配置 stream_chunks 时单块返回全部内容。"""
         self.calls.append({"messages": messages, "tools": tools, "stream": True})
         if self.stream_chunks is not None:

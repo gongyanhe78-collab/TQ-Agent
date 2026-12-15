@@ -7,6 +7,7 @@ langchain tools，用 DashScopeChatModel 作为模型后端。
 
 from __future__ import annotations
 
+import threading
 from typing import Any
 
 from langchain_core.tools import tool
@@ -460,6 +461,7 @@ def build_production_agent(
     embedding_client: DashScopeEmbeddingClient | None = None,
     reranker: DashScopeRerankClient | None = None,
     prompt_resolver: Any | None = None,
+    system_prompt: str | None = None,
 ) -> Any:
     """创建生产级 Deep Agents 主 Agent（plan + 子 Agent 委派 + LangGraph 状态机图）。
 
@@ -471,6 +473,8 @@ def build_production_agent(
             为空时在 build_runtime_tools 内按需新建。
         prompt_resolver: 可选 PromptRegistry；提供 get_prompt(name)，用于从版本库
             解析主 Supervisor 提示词，缺失/禁用时回退内置常量。
+        system_prompt: 显式指定主 Supervisor 提示词（A/B B 版使用）；非空时跳过
+            prompt_resolver 解析，直接使用该提示词。
     返回：
         deepagents 编译后的 CompiledStateGraph；调用 agent.invoke({"messages": [...]})。
         主 Agent 自带 TodoListMiddleware（write_todos 计划工具）与 3 个隔离子 Agent。
@@ -481,13 +485,19 @@ def build_production_agent(
     from app.agents.harness.cancellation import CancellationMiddleware
 
     # 模型分层：主 Agent 用更强的模型（意图识别/规划），子 Agent 用默认对话模型。
-    # dashscope_supervisor_model 为空/不可用时回退到 dashscope_chat_model，保证可用。
-    supervisor_model = getattr(settings, "dashscope_supervisor_model", "") or settings.dashscope_chat_model
+    # 主 Agent 不再显式传 model（model=None），改由 DashScopeChatClient 按请求级
+    # supervisor 槽位灰度解析；无灰度配置时回退 dashscope_supervisor_model，
+    # 为空/不可用时回退 dashscope_chat_model，保证可用（与旧行为一致）。
     main_chat_model = DashScopeChatModel(
         client=chat_client,
-        model=supervisor_model or settings.dashscope_chat_model,
+        model=None,
+        model_role="supervisor",
     )
-    sub_chat_model = DashScopeChatModel(client=chat_client, model=None)  # 灰度：客户端按请求解析默认对话模型
+    sub_chat_model = DashScopeChatModel(
+        client=chat_client,
+        model=None,
+        model_role="chat",  # 灰度：客户端按请求解析默认对话模型
+    )
     runtime_tools = tools if tools is not None else build_runtime_tools(
         settings,
         embedding_client=embedding_client,
@@ -509,7 +519,10 @@ def build_production_agent(
     main_tools = [item for item in runtime_tools if item.name != "smart_case_match_search"]
     # 阶段7：主提示词优先从 Prompt 版本库解析（缺失/禁用时回退内置常量）。
     main_system_prompt = _PRODUCTION_SYSTEM_PROMPT
-    if prompt_resolver is not None:
+    if system_prompt is not None:
+        # A/B B 版：调用方显式指定提示词，跳过版本库解析。
+        main_system_prompt = system_prompt
+    elif prompt_resolver is not None:
         try:
             registered = prompt_resolver.get_prompt("supervisor.main")
         except Exception:  # noqa: BLE001 - 版本库异常回退内置提示词
@@ -533,6 +546,89 @@ def build_production_agent(
         system_prompt=main_system_prompt,
         name="risk_supervisor_deep_agent",
     )
+
+
+class AbDeepAgentRouter:
+    """按 request_id 分桶路由 A/B 版 Deep Agent（阶段7 A/B 运行时接入）。
+
+    参数说明：
+        agent_a: 容器启动时已构建的 A 版 agent（复用进程级单例，避免重复构建）。
+        settings: 项目配置。
+        chat_client: DashScopeChatClient。
+        retriever/embedding_client/reranker: 进程级共享客户端。
+        prompt_resolver: PromptRegistry，用于解析 A/B 版本与分桶。
+        ab_name: 参与 A/B 的模板名（默认 supervisor.main）。
+    说明：
+        A 版直接复用传入的 agent_a（未启用 A/B 或未分到 B 桶时恒走 A）；
+        B 版首次被分到 B 桶时懒构建并按 (ab_name, b_version) 缓存，
+        避免 A/B 未启用时的额外开销；构建图本身无网络调用。
+    """
+
+    def __init__(
+        self,
+        *,
+        agent_a: Any,
+        settings: Settings,
+        chat_client: Any,
+        retriever: MilvusHybridRetriever | None = None,
+        embedding_client: DashScopeEmbeddingClient | None = None,
+        reranker: DashScopeRerankClient | None = None,
+        prompt_resolver: Any | None = None,
+        ab_name: str = "supervisor.main",
+    ) -> None:
+        """初始化 A/B 路由。
+
+        参数说明：
+            agent_a: A 版 agent 实例（进程级单例）。
+            settings: 项目配置。
+            chat_client: DashScopeChatClient。
+            retriever/embedding_client/reranker: 进程级共享客户端。
+            prompt_resolver: PromptRegistry。
+            ab_name: 参与 A/B 的模板名。
+        """
+        self._agent_a = agent_a
+        self._settings = settings
+        self._chat_client = chat_client
+        self._retriever = retriever
+        self._embedding_client = embedding_client
+        self._reranker = reranker
+        self._prompt_resolver = prompt_resolver
+        self._ab_name = ab_name
+        self._agent_b_cache: dict[tuple[str, int], Any] = {}
+        self._lock = threading.Lock()
+
+    def get_agent(self, request_id: str) -> tuple[str, Any]:
+        """按 request_id 分桶返回 (桶, agent)。
+
+        参数说明：
+            request_id: 请求贯穿 ID（稳定分桶键）。
+        返回：
+            ("A", A版agent) 或 ("B", B版agent)；未启用 A/B、分桶为 A、
+            或 B 版缺失时恒返回 ("A", A版agent)。
+        """
+        template = None
+        if self._prompt_resolver is not None:
+            try:
+                template = self._prompt_resolver.get_prompt_ab(self._ab_name, request_id)
+            except Exception:  # noqa: BLE001 - 版本库异常回退 A 版
+                template = None
+        if template is None or template.get("ab_bucket") != "B":
+            return "A", self._agent_a
+        b_version = int(template.get("version") or 0)
+        key = (self._ab_name, b_version)
+        with self._lock:
+            agent = self._agent_b_cache.get(key)
+            if agent is None:
+                agent = build_production_agent(
+                    self._settings,
+                    self._chat_client,
+                    retriever=self._retriever,
+                    embedding_client=self._embedding_client,
+                    reranker=self._reranker,
+                    system_prompt=str(template.get("content") or ""),
+                )
+                self._agent_b_cache[key] = agent
+            return "B", agent
 
 
 def build_deep_agent(

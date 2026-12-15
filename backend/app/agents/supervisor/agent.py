@@ -239,6 +239,7 @@ class SupervisorAgent:
         object_agent: Any,
         budget: AgentBudget | None = None,
         deep_agent: Any | None = None,
+        ab_router: Any | None = None,
         chat: Any | None = None,
         session_persistence: Any | None = None,
         conversation_memory: Any | None = None,
@@ -255,6 +256,8 @@ class SupervisorAgent:
         self.budget = budget or AgentBudget.from_settings(settings)
         # Deep Agents 生产级 harness（CompiledStateGraph）；None 表示走确定性循环。
         self.deep_agent = deep_agent
+        # 阶段7 A/B 路由：按 request_id 分桶选择 A/B 版 Deep Agent（未启用时恒走 A）。
+        self.ab_router = ab_router
         # 聊天客户端：用于 LLM 意图分类兜底（规则未命中时判断是否相似个例）。
         self.chat = chat
         # 开放域联网主 Agent：处理非本地知识库问题，支持 write_todos 与独立搜索。
@@ -1796,19 +1799,26 @@ class SupervisorAgent:
             })
 
         sink_token = set_progress_sink(progress_emit if on_event is not None else None)
+        # 阶段7 A/B：按 request_id 分桶路由 A/B 版 Deep Agent（未启用 A/B 时恒为 A）。
+        # 分桶结果写入 app_agent_routes_total{route="ab_A"/"ab_B"} 供 Grafana 观察分流。
+        agent = self.deep_agent
+        ab_bucket = "A"
+        if self.ab_router is not None and self.deep_agent is not None:
+            ab_bucket, agent = self.ab_router.get_agent(current_request_id())
+        record_route(f"ab_{ab_bucket}")
         try:
             if not callbacks:
                 # 未启用 A 路线且非流式：保持原有调用方式（LangGraph 自动生成 callback）。
                 with stream_emit(on_delta):
                     with cancellation_scope(cancel_event):
-                        result = self.deep_agent.invoke(
+                        result = agent.invoke(
                             {"messages": [HumanMessage(content=task_text)]}
                         )
             else:
                 with a_route_scope():
                     with stream_emit(on_delta):
                         with cancellation_scope(cancel_event):
-                            result = self.deep_agent.invoke(
+                            result = agent.invoke(
                                 {"messages": [HumanMessage(content=task_text)]},
                                 config={"callbacks": callbacks},
                             )

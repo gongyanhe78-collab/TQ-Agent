@@ -113,6 +113,32 @@ class PromptRegistry:
         bucket = int(digest[:8], 16) % 100
         return "B" if bucket < split * 100 else "A"
 
+    def get_prompt_ab(self, name: str, request_id: str) -> dict[str, Any] | None:
+        """按 request_id 分桶取 A/B 版本模板（运行时接入入口）。
+
+        参数说明：
+            name: 模板名。
+            request_id: 请求贯穿 ID（稳定分桶键）。
+        返回：
+            A/B 桶对应版本模板字典；未启用 A/B（无 ab_split 或未设 b_version）时
+            返回当前启用版本（等价 get_prompt(name)）；返回字典附 ab_bucket 字段
+            便于日志/Langfuse 区分版本。
+        """
+        template = self.get_prompt(name)
+        if template is None:
+            return None
+        if template.get("ab_split") is None or template.get("ab_b_version") is None:
+            # 未启用 A/B：全量 A（与现状一致）。
+            return template
+        bucket = self.resolve_ab_variant(request_id, name)
+        if bucket == "B":
+            b_row = self.repository.get(name, version=int(template["ab_b_version"]))
+            if b_row is None:
+                # B 版缺失（被删除/回滚）时回退 A，保证可用。
+                return {**template, "ab_bucket": "A"}
+            return {**b_row, "ab_bucket": "B"}
+        return {**template, "ab_bucket": "A"}
+
     def list_names(self) -> list[str]:
         """返回全部模板名。"""
         return self.repository.list_names()

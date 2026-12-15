@@ -225,18 +225,29 @@ def attach_request_config(obs: Any) -> None:
     """
     if obs is None:
         return
-    from app.core.config_ctx import current_model_resolution
-    resolution = current_model_resolution()
-    if not resolution:
+    from app.core.config_ctx import current_model_resolution_for
+    chat_resolution = current_model_resolution_for("chat")
+    supervisor_resolution = current_model_resolution_for("supervisor")
+    if not chat_resolution and not supervisor_resolution:
         return
     metadata = dict(getattr(obs, "metadata", None) or {})
     changed = False
-    if resolution.get("variant"):
-        metadata["model_variant"] = resolution["variant"]
-        changed = True
-    if resolution.get("config_version") is not None:
-        metadata["config_version"] = resolution["config_version"]
-        changed = True
+    # chat 槽位：沿用既有 model_variant / config_version 键（兼容旧读取）。
+    if chat_resolution:
+        if chat_resolution.get("variant"):
+            metadata["model_variant"] = chat_resolution["variant"]
+            changed = True
+        if chat_resolution.get("config_version") is not None:
+            metadata["config_version"] = chat_resolution["config_version"]
+            changed = True
+    # supervisor 槽位：独立键，便于在 Langfuse 区分主 Agent 灰度。
+    if supervisor_resolution:
+        if supervisor_resolution.get("variant"):
+            metadata["supervisor_model_variant"] = supervisor_resolution["variant"]
+            changed = True
+        if supervisor_resolution.get("config_version") is not None:
+            metadata["supervisor_config_version"] = supervisor_resolution["config_version"]
+            changed = True
     if changed:
         update_observation(obs, metadata=metadata)
 

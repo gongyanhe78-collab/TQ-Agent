@@ -193,26 +193,36 @@ class ConfigService:
         user_id: str | None = None,
         role: str | None = None,
     ) -> dict[str, Any]:
-        """解析当前请求的对话模型灰度结果并写入请求上下文（模型客户端读取）。
+        """解析当前请求的主/子 Agent 对话模型灰度结果并写入请求上下文。
 
         参数说明：
             user_id: 当前用户 ID。
             role: 当前用户角色。
         返回：
-            解析结果字典（同 resolve）。
+            chat 槽位（dashscope_chat_model）解析结果字典（兼容旧返回值）。
         """
-        resolved = self.resolve("dashscope_chat_model", user_id=user_id, role=role)
-        if resolved.get("source") == "dynamic":
-            set_model_resolution({
-                "model": str(resolved["value"] or ""),
-                "variant": resolved.get("variant"),
-                "config_version": resolved.get("config_version", 0),
+        # 主/子 Agent 分层模型各自独立灰度：chat（子 Agent/普通对话）与
+        # supervisor（主 Agent）。只有动态解析命中时才写对应槽位；静态默认
+        # 不写覆盖，模型客户端自然落到 settings 默认值。
+        chat_resolved = self.resolve("dashscope_chat_model", user_id=user_id, role=role)
+        supervisor_resolved = self.resolve("dashscope_supervisor_model", user_id=user_id, role=role)
+        resolution: dict[str, Any] = {}
+        if chat_resolved.get("source") == "dynamic":
+            resolution["chat"] = {
+                "model": str(chat_resolved["value"] or ""),
+                "variant": chat_resolved.get("variant"),
+                "config_version": chat_resolved.get("config_version", 0),
                 "key": "dashscope_chat_model",
-            })
-        else:
-            # 静态默认：不写覆盖，模型客户端自然落到 settings 默认值。
-            set_model_resolution(None)
-        return resolved
+            }
+        if supervisor_resolved.get("source") == "dynamic":
+            resolution["supervisor"] = {
+                "model": str(supervisor_resolved["value"] or ""),
+                "variant": supervisor_resolved.get("variant"),
+                "config_version": supervisor_resolved.get("config_version", 0),
+                "key": "dashscope_supervisor_model",
+            }
+        set_model_resolution(resolution if resolution else None)
+        return chat_resolved
 
     # ---------- 管理员维护 ----------
 

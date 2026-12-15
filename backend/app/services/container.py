@@ -44,6 +44,7 @@ class ServiceContainer:
     milvus_agent: Any
     object_agent: Any
     deep_agent: Any | None = None
+    ab_router: Any | None = None
     general_agent: Any | None = None
     idempotency_registry: Any | None = None
     engine: Any | None = None
@@ -115,12 +116,25 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
     )
 
     deep_agent = None
+    ab_router = None
     if resolved.dashscope_api_key:
         from app.agents.harness import build_production_agent
+        from app.agents.harness.deep_agents_runtime import AbDeepAgentRouter
         # 复用进程级客户端/检索器，避免 deep 图内重复建连。
         deep_agent = build_production_agent(
             resolved,
             chat,
+            retriever=vector,
+            embedding_client=embedding,
+            reranker=reranker,
+            prompt_resolver=prompt_registry,
+        )
+        # 阶段7 A/B：按 request_id 分桶路由 A/B 版 Deep Agent；
+        # 未启用 A/B 时恒返回 A 版（复用 deep_agent，无额外开销）。
+        ab_router = AbDeepAgentRouter(
+            agent_a=deep_agent,
+            settings=resolved,
+            chat_client=chat,
             retriever=vector,
             embedding_client=embedding,
             reranker=reranker,
@@ -246,6 +260,7 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
         object_agent,
         budget=AgentBudget.from_settings(resolved),
         deep_agent=deep_agent,
+        ab_router=ab_router,
         chat=chat,
         session_persistence=session_persistence,
         conversation_memory=conversation_memory_for,
@@ -264,6 +279,7 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
         milvus_agent=milvus_agent,
         object_agent=object_agent,
         deep_agent=deep_agent,
+        ab_router=ab_router,
         general_agent=general_agent,
         idempotency_registry=idempotency_registry,
         engine=engine,

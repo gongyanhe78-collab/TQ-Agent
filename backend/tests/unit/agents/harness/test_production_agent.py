@@ -44,7 +44,7 @@ class _FakeClient:
             return item(messages or [])
         return item
 
-    def stream_chat(self, messages, tools=None, temperature: float = 0.1, model=None):
+    def stream_chat(self, messages, tools=None, temperature: float = 0.1, model=None, **kwargs):
         """把 chat() 预置响应转换为流式块，供主 Agent 流式中间件测试使用。"""
         response = self.chat(
             messages=messages,
@@ -401,6 +401,32 @@ class TestChineseTodoPrompt(unittest.TestCase):
         self.assertIn("禁止把工具名当作委派目标", _PRODUCTION_SYSTEM_PROMPT)
         self.assertIn("case_id 必须从任务文本", _PRODUCTION_SYSTEM_PROMPT)
         self.assertIn("禁止用完全相同参数重复调用", _PRODUCTION_SYSTEM_PROMPT)
+
+    def test_build_production_agent_system_prompt_override(self) -> None:
+        """显式 system_prompt（A/B B 版）时跳过 prompt_resolver 解析并传入图。"""
+        class _CountingResolver:
+            """记录 get_prompt 调用次数。"""
+
+            def __init__(self):
+                """初始化计数器。"""
+                self.calls = 0
+
+            def get_prompt(self, name):
+                """计数并返回假模板。"""
+                self.calls += 1
+                return {"content": "A 版提示词"}
+
+        resolver = _CountingResolver()
+        with patch("deepagents.create_deep_agent") as mock_create:
+            build_production_agent(
+                _settings(),
+                _FakeClient([]),
+                _fake_tools(),
+                prompt_resolver=resolver,
+                system_prompt="B 版提示词",
+            )
+        self.assertEqual(resolver.calls, 0)
+        self.assertEqual(mock_create.call_args.kwargs["system_prompt"], "B 版提示词")
 
 
 if __name__ == "__main__":

@@ -11,7 +11,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from sqlalchemy import create_engine
 
 from app.core.config import Settings
-from app.core.config_ctx import current_model_resolution, set_model_resolution
+from app.core.config_ctx import (
+    current_model_resolution,
+    current_model_resolution_for,
+    set_model_resolution,
+)
 from app.db.base import Base
 from app.db.config_repository import ConfigRepository
 from app.services.config_service import ConfigService, _stable_hash
@@ -186,6 +190,40 @@ class ConfigServiceTestCase(unittest.TestCase):
         self.assertEqual(_stable_hash("k:u"), _stable_hash("k:u"))
         self.assertGreaterEqual(_stable_hash("k:u"), 0)
         self.assertLess(_stable_hash("k:u"), 1000)
+
+    # ---------- P1：主 Agent（supervisor）灰度 ----------
+
+    def test_apply_request_models_supervisor_slot(self) -> None:
+        """只配置 supervisor 模型灰度时，supervisor 槽位被写入、chat 槽位为 None。"""
+        self._put("dashscope_supervisor_model", {
+            "default_value": "sup-old",
+            "variants": [{"value": "sup-new", "weight": 1.0}],
+        })
+        resolved = self.service.apply_request_models(user_id="u1")
+        # 返回值兼容旧契约：返回 chat 槽位解析结果（未配置 chat 时为 static）。
+        self.assertEqual(resolved["source"], "static")
+        sup = current_model_resolution_for("supervisor")
+        self.assertIsNotNone(sup)
+        self.assertEqual(sup["model"], "sup-new")
+        self.assertEqual(sup["variant"], "sup-new")
+        self.assertIsNone(current_model_resolution_for("chat"))
+
+    def test_apply_request_models_dual_slots(self) -> None:
+        """chat 与 supervisor 同时配置时两个槽位都写入请求上下文。"""
+        self._put("dashscope_chat_model", {
+            "default_value": "old",
+            "variants": [{"value": "new", "weight": 1.0}],
+        })
+        self._put("dashscope_supervisor_model", {
+            "default_value": "sup-old",
+            "variants": [{"value": "sup-new", "weight": 1.0}],
+        })
+        resolved = self.service.apply_request_models(user_id="u1")
+        self.assertEqual(resolved["value"], "new")
+        chat = current_model_resolution()
+        self.assertEqual(chat["model"], "new")
+        sup = current_model_resolution_for("supervisor")
+        self.assertEqual(sup["model"], "sup-new")
 
 
 if __name__ == "__main__":

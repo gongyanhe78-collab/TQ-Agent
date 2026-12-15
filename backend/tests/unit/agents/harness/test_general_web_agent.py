@@ -33,7 +33,7 @@ class _FakeClient:
         """返回下一个预置响应。"""
         return self.responses.pop(0) if self.responses else {"content": "", "tool_calls": []}
 
-    def stream_chat(self, messages, tools=None, temperature=0.1, model=None):
+    def stream_chat(self, messages, tools=None, temperature=0.1, model=None, **kwargs):
         """把预置响应转换为模型流。"""
         response = self.chat(messages=messages, tools=tools, model=model)
         content = str(response.get("content") or "")

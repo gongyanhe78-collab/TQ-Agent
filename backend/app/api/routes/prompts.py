@@ -37,6 +37,7 @@ class PromptAbRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     ab_split: float | None = Field(default=None, ge=0.0, le=1.0)
+    b_version: int | None = Field(default=None, ge=1)
 
 
 def _registry(services: Any) -> Any:
@@ -64,6 +65,7 @@ def list_prompts(
             "version_count": len(versions),
             "enabled_version": enabled.get("version") if enabled else None,
             "ab_split": enabled.get("ab_split") if enabled else None,
+            "ab_b_version": enabled.get("ab_b_version") if enabled else None,
         })
     return {"items": items, "total": len(items)}
 
@@ -143,7 +145,11 @@ def set_ab_split(
 ) -> dict[str, Any]:
     """设置当前启用版本的 A/B 比例（B 版流量比例 0~1）。"""
     registry = _registry(services)
-    updated = registry.repository.set_ab_split(name, payload.ab_split)
+    updated = registry.repository.set_ab_split(
+        name,
+        payload.ab_split,
+        b_version=payload.b_version,
+    )
     if updated is None:
         raise HTTPException(status_code=404, detail="模板不存在或未启用版本")
     record_audit(
@@ -153,6 +159,6 @@ def set_ab_split(
         request=request,
         target_type="prompt",
         target_id=name,
-        detail={"ab_split": payload.ab_split},
+        detail={"ab_split": payload.ab_split, "b_version": payload.b_version},
     )
     return {"prompt": updated}

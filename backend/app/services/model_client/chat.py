@@ -16,7 +16,7 @@ from app.core.langfuse import (
     update_observation,
     attach_request_config,
 )
-from app.core.config_ctx import current_model_resolution
+from app.core.config_ctx import current_model_resolution_for
 from app.observability.metrics import record_model_call, record_model_variant
 
 
@@ -46,19 +46,25 @@ class DashScopeChatClient:
         return bool(self.settings.dashscope_api_key)
 
 
-    def _resolve_chat_model(self, override: str | None = None) -> str:
+    def _resolve_chat_model(self, override: str | None = None, role: str = "chat") -> str:
         """解析当前请求实际使用的对话模型：显式覆盖 > 请求级灰度覆盖 > 静态默认。
 
         参数说明：
             override: 调用方显式指定的模型（如主 Agent 的 supervisor_model）。
+            role: 模型角色（chat / supervisor），决定读取哪个灰度槽位与静态默认
+                （主 Agent 传 role="supervisor" 以支持主 Agent 灰度）。
         返回：
             生效的模型名。
         """
         if override:
             return override
-        resolution = current_model_resolution()
+        resolution = current_model_resolution_for(role)
         if resolution and resolution.get("model"):
             return str(resolution["model"])
+        # 静态默认：supervisor 槽位回退 dashscope_supervisor_model，为空再回退
+        # dashscope_chat_model；chat 槽位用 dashscope_chat_model。
+        if role == "supervisor":
+            return getattr(self.settings, "dashscope_supervisor_model", "") or self.settings.dashscope_chat_model
         return self.settings.dashscope_chat_model
 
     def answer(
@@ -167,6 +173,7 @@ class DashScopeChatClient:
         tools: list[dict[str, Any]] | None = None,
         temperature: float = 0.1,
         model: str | None = None,
+        role: str = "chat",
     ) -> Iterator[dict[str, Any]]:
         """流式 function calling：逐块产出文本增量与 tool_calls 片段（A1 真流式）。
 
@@ -174,13 +181,13 @@ class DashScopeChatClient:
             messages: OpenAI 格式消息列表（system/user/assistant/tool）。
             tools: OpenAI 兼容工具定义列表（function calling）。
             temperature: 采样温度。
-            model: 模型名覆盖；为空时使用 settings.dashscope_chat_model
-                （供 Deep 主/子 Agent 分层模型使用）。
+            model: 模型名覆盖；为空时按 role 使用请求级灰度或静态默认。
+            role: 模型角色（chat / supervisor），透传给 _resolve_chat_model。
         返回：
             逐条 {"content": 文本增量, "tool_calls": tool_calls 片段或 None,
                   "usage": 用量或 None, "finish_reason": 结束原因或 None} 的迭代器。
         """
-        resolved_model = self._resolve_chat_model(model)
+        resolved_model = self._resolve_chat_model(model, role)
         record_model_variant("chat", resolved_model)
         body: dict[str, Any] = {
             "model": resolved_model,
@@ -306,6 +313,7 @@ class DashScopeChatClient:
         model: str | None = None,
         enable_search: bool = False,
         forced_search: bool = False,
+        role: str = "chat",
     ) -> dict[str, Any]:
         """发送 OpenAI 兼容消息列表，可选携带工具定义，返回助手消息。
 
@@ -322,7 +330,7 @@ class DashScopeChatClient:
             {"content": 文本内容, "tool_calls": 原始工具调用列表}；
             无 tool_calls 时 tool_calls 为空列表。
         """
-        resolved_model = self._resolve_chat_model(model)
+        resolved_model = self._resolve_chat_model(model, role)
         record_model_variant("chat", resolved_model)
         body: dict[str, Any] = {
             "model": resolved_model,

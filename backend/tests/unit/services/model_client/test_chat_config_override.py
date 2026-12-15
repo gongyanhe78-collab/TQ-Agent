@@ -137,6 +137,49 @@ class TestChatConfigOverride(unittest.TestCase):
         self.assertIn("app_model_variant_calls_total", text)
         self.assertIn('model="qwen38_flash"', text)
 
+    # ---------- P1：主 Agent（supervisor）灰度 ----------
+
+    def test_resolve_supervisor_role_uses_supervisor_slot(self) -> None:
+        """role=supervisor 读取 supervisor 槽位灰度，chat 槽位不影响主 Agent。"""
+        client, _ = _make_client()
+        set_model_resolution({
+            "chat": {"model": "chat-gray", "variant": "v1", "config_version": 1, "key": "dashscope_chat_model"},
+            "supervisor": {"model": "sup-gray", "variant": "v2", "config_version": 2, "key": "dashscope_supervisor_model"},
+        })
+        self.assertEqual(client._resolve_chat_model(role="supervisor"), "sup-gray")
+        self.assertEqual(client._resolve_chat_model(role="chat"), "chat-gray")
+
+    def test_supervisor_fallback_to_static_default(self) -> None:
+        """无灰度配置时 role=supervisor 回退静态 dashscope_supervisor_model。"""
+        client, _ = _make_client()
+        self.assertEqual(client._resolve_chat_model(role="supervisor"), "qwen3.8-flash")
+        self.assertEqual(client._resolve_chat_model(role="chat"), "qwen-base")
+
+    def test_chat_with_role_supervisor_uses_supervisor_gray(self) -> None:
+        """chat(role=supervisor) 请求体使用 supervisor 槽位灰度模型。"""
+        client, session = _make_client()
+        set_model_resolution({
+            "chat": {"model": "chat-gray", "variant": "v1", "config_version": 1, "key": "dashscope_chat_model"},
+            "supervisor": {"model": "sup-gray", "variant": "v2", "config_version": 2, "key": "dashscope_supervisor_model"},
+        })
+        client.chat([{"role": "user", "content": "hi"}], model=None, role="supervisor")
+        self.assertEqual(session.request["json"]["model"], "sup-gray")
+
+    def test_attach_request_config_supervisor_metadata(self) -> None:
+        """supervisor 槽位写入独立元数据键，chat 槽位沿用旧键。"""
+        obs = _Obs()
+        set_model_resolution({
+            "chat": {"model": "chat-gray", "variant": "cv1", "config_version": 1, "key": "dashscope_chat_model"},
+            "supervisor": {"model": "sup-gray", "variant": "sv2", "config_version": 5, "key": "dashscope_supervisor_model"},
+        })
+        attach_request_config(obs)
+        self.assertEqual(len(obs.updates), 1)
+        metadata = obs.updates[0]["metadata"]
+        self.assertEqual(metadata["model_variant"], "cv1")
+        self.assertEqual(metadata["config_version"], 1)
+        self.assertEqual(metadata["supervisor_model_variant"], "sv2")
+        self.assertEqual(metadata["supervisor_config_version"], 5)
+
 
 if __name__ == "__main__":
     unittest.main()
