@@ -137,6 +137,9 @@ async def stream_query(
             stream_started,
             breaker=getattr(container, "circuit_breaker", None),
             content_safety=getattr(container, "content_safety", None),
+            cost_guard=getattr(container, "cost_guard", None),
+            user_id=str(user["user_id"]),
+            question=payload.question,
         ),
         media_type="text/event-stream",
         headers={
@@ -171,15 +174,24 @@ async def _encode_sse_async(
     started_at: float,
     breaker: CircuitBreaker | None = None,
     content_safety: Any | None = None,
+    cost_guard: Any | None = None,
+    user_id: str = "",
+    question: str = "",
 ) -> Any:
     """异步桥接同步事件迭代器，并在客户端断开时设置取消事件。
 
     参数说明：
-        breaker: 可选熔断器；迭代正常结束记录成功，异常记录失败。
+        breaker: 可选熔断器；迭代正常结束记录成功，异常记录失败，
+            客户端取消不更新熔断状态。
         content_safety: 可选内容安全实例；对 answer/delta 字段做输出打码。
+        cost_guard: 可选成本配额守卫；流结束（含异常/取消）时按问题与已产出
+            回答长度估算 token 并累加当日配额（尽力而为）。
+        user_id: 当前用户编号（配额记账对象）。
+        question: 用户问题原文（输入 token 估算依据）。
     """
     iterator = iter(events)
     sentinel = object()
+    draft_parts: list[str] = []
 
     def next_event() -> Any:
         """线程中读取下一条事件，避免 StopIteration 穿透 Future。"""
@@ -188,6 +200,7 @@ async def _encode_sse_async(
         except StopIteration:
             return sentinel
 
+    final_status = 200
     try:
         while True:
             event = await asyncio.to_thread(next_event)
@@ -199,28 +212,57 @@ async def _encode_sse_async(
                 for key in ("answer", "delta"):
                     if isinstance(event.get(key), str) and event[key]:
                         event[key] = content_safety.sanitize_output(event[key])
+            # 阶段5：累积流式回答草稿（answer_reset 清空重放残留），供结束时估算配额。
+            if event.get("type") == "delta":
+                delta_text = event.get("text")
+                if isinstance(delta_text, str) and delta_text:
+                    draft_parts.append(delta_text)
+            elif event.get("type") == "answer_reset":
+                draft_parts.clear()
             event_type = str(event.get("type") or "message")
             data = json.dumps(event, ensure_ascii=False, separators=(",", ":"))
             yield f"event: {event_type}\ndata: {data}\n\n"
+        # 正常结束：流完整发送，记录熔断成功（失败计数清零）。
+        if breaker is not None:
+            breaker.record_success("dashscope")
     except asyncio.CancelledError:
+        # 客户端断开/取消：不污染熔断计数（用户取消不是模型故障），状态码记 499。
+        final_status = 499
+        cancel_event.set()
+        raise
+    except Exception:
+        # 迭代器内部异常（模型/检索失败）：记录熔断失败，保持连续失败计数。
+        final_status = 500
         if breaker is not None:
             breaker.record_failure("dashscope")
         cancel_event.set()
         raise
-    except Exception:
-        if breaker is not None:
-            breaker.record_failure("dashscope")
-        raise
     finally:
-        if breaker is not None:
-            breaker.record_success("dashscope")
         cancel_event.set()
         record_request(
             "POST",
             "/api/query/stream",
-            200,
+            final_status,
             time.perf_counter() - started_at,
         )
+        _record_stream_usage(cost_guard, user_id, question, draft_parts)
+
+
+def _record_stream_usage(cost_guard: Any, user_id: str, question: str, draft_parts: list[str]) -> None:
+    """阶段5：流式结束时按问题与已产出回答长度估算 token 并累加当日配额（尽力而为）。
+
+    参数说明：
+        cost_guard: CostGuard 实例；为空时不记账。
+        user_id: 当前用户编号。
+        question: 用户问题原文。
+        draft_parts: 流式过程中累积的回答草稿片段（answer_reset 已清空重放残留）。
+    """
+    if cost_guard is None or not user_id:
+        return
+    answer_text = "".join(draft_parts)
+    input_tokens = max(1, len(question) // 2)
+    output_tokens = len(answer_text) // 2
+    cost_guard.record_usage(user_id, input_tokens, output_tokens)
 
 
 def _apply_request_guards(container: Any, user_id: str) -> None:

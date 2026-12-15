@@ -21,6 +21,8 @@ RUN python -m pip install --no-cache-dir \
 # 只复制运行期需要的目录：backend（含 app / migrations / alembic.ini）与 docker（迁移入口）。
 COPY backend ./backend
 COPY docker ./docker
+# 阶段12：MCP server 配置（MCP_ENABLED=0 默认关闭时不读取，无影响）。
+COPY config ./config
 
 WORKDIR /app/backend
 
