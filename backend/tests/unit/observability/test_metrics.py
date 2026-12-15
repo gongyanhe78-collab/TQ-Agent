@@ -16,6 +16,7 @@ from app.observability.metrics import (
     record_memory_hit,
     record_model_call,
     record_rate_limit_reject,
+    record_model_variant,
     record_request,
     record_route,
     render_metrics,
@@ -88,3 +89,26 @@ class MetricsRegistryTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AbRouteMetricsTest(unittest.TestCase):
+    """阶段7 A/B 分流指标应保留 ab_A/ab_B 标签（不被归一到 other）。"""
+
+    def setUp(self) -> None:
+        """每个测试前清空进程指标。"""
+        reset_metrics()
+
+    def test_ab_routes_kept_as_labels(self) -> None:
+        """record_route("ab_A"/"ab_B") 应原样出现在指标文本中。"""
+        record_route("ab_A")
+        record_route("ab_B")
+        text = render_metrics()
+        self.assertIn('route="ab_A"', text)
+        self.assertIn('route="ab_B"', text)
+        self.assertNotIn('route="ab_A"\napp_agent_routes_total{route="other"}', text)
+
+    def test_supervisor_model_kind_kept(self) -> None:
+        """record_model_variant("supervisor", ...) 应保留 kind=supervisor。"""
+        record_model_variant("supervisor", "qwen3.8-flash")
+        text = render_metrics()
+        self.assertIn('kind="supervisor"', text)

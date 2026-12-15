@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import ast
+import contextvars
 import json
 import logging
 import queue
@@ -2059,8 +2060,14 @@ class SupervisorAgent:
             except BaseException as exc:  # noqa: BLE001 - 透传异常让 SSE 展示失败
                 events_q.put(("error", exc))
 
+        # threading.Thread 默认不传播 contextvars：捕获创建线程时的请求上下文
+        # （request_id / 模型灰度 / 观测上下文）让 worker 线程继承，否则 SSE
+        # 主路径的 A/B 分桶与模型灰度在后台线程全部失效。
+        _stream_ctx = contextvars.copy_context()
         threading.Thread(
-            target=run, daemon=True, name="supervisor-stream-worker",
+            target=lambda: _stream_ctx.run(run),
+            daemon=True,
+            name="supervisor-stream-worker",
         ).start()
         while True:
             try:

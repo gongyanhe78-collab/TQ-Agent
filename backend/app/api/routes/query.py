@@ -58,26 +58,20 @@ async def answer_query(payload: QueryRequest, request: Request, user: CurrentUse
     _apply_request_guards(container, str(user["user_id"]))
     # 阶段6：输入内容安全检查（命中敏感词直接拦截）。
     _check_input_safety(container, payload.question)
-    breaker: CircuitBreaker | None = getattr(container, "circuit_breaker", None)
-    try:
-        result = await asyncio.to_thread(
-            container.supervisor.answer,
-            payload.question,
-            filters=filters,
-            top_k=payload.top_k,
-            request_id=request_id,
-            session_id=payload.session_id,
-            user_id=str(user["user_id"]),
-            idempotency_key=payload.idempotency_key,
-            regenerate_from_message_id=payload.regenerate_from_message_id,
-            regeneration_instruction=payload.regeneration_instruction,
-        )
-    except Exception:
-        if breaker is not None:
-            breaker.record_failure("dashscope")
-        raise
-    if breaker is not None:
-        breaker.record_success("dashscope")
+    # 熔断计数由聊天客户端层负责（真实模型调用成败的唯一事实源）；
+    # Supervisor 会把模型失败降级吞掉，路由层不再管理熔断计数。
+    result = await asyncio.to_thread(
+        container.supervisor.answer,
+        payload.question,
+        filters=filters,
+        top_k=payload.top_k,
+        request_id=request_id,
+        session_id=payload.session_id,
+        user_id=str(user["user_id"]),
+        idempotency_key=payload.idempotency_key,
+        regenerate_from_message_id=payload.regenerate_from_message_id,
+        regeneration_instruction=payload.regeneration_instruction,
+    )
     _record_usage_estimate(container, str(user["user_id"]), payload.question, result)
     _sanitize_answer_output(container, result)
     return result
@@ -135,7 +129,6 @@ async def stream_query(
             request_id,
             cancel_event,
             stream_started,
-            breaker=getattr(container, "circuit_breaker", None),
             content_safety=getattr(container, "content_safety", None),
             cost_guard=getattr(container, "cost_guard", None),
             user_id=str(user["user_id"]),
@@ -172,7 +165,6 @@ async def _encode_sse_async(
     request_id: str,
     cancel_event: threading.Event,
     started_at: float,
-    breaker: CircuitBreaker | None = None,
     content_safety: Any | None = None,
     cost_guard: Any | None = None,
     user_id: str = "",
@@ -181,8 +173,6 @@ async def _encode_sse_async(
     """异步桥接同步事件迭代器，并在客户端断开时设置取消事件。
 
     参数说明：
-        breaker: 可选熔断器；迭代正常结束记录成功，异常记录失败，
-            客户端取消不更新熔断状态。
         content_safety: 可选内容安全实例；对 answer/delta 字段做输出打码。
         cost_guard: 可选成本配额守卫；流结束（含异常/取消）时按问题与已产出
             回答长度估算 token 并累加当日配额（尽力而为）。
@@ -222,19 +212,15 @@ async def _encode_sse_async(
             event_type = str(event.get("type") or "message")
             data = json.dumps(event, ensure_ascii=False, separators=(",", ":"))
             yield f"event: {event_type}\ndata: {data}\n\n"
-        # 正常结束：流完整发送，记录熔断成功（失败计数清零）。
-        if breaker is not None:
-            breaker.record_success("dashscope")
     except asyncio.CancelledError:
         # 客户端断开/取消：不污染熔断计数（用户取消不是模型故障），状态码记 499。
         final_status = 499
         cancel_event.set()
         raise
     except Exception:
-        # 迭代器内部异常（模型/检索失败）：记录熔断失败，保持连续失败计数。
+        # 迭代器内部异常：状态码记 5xx；熔断计数由聊天客户端层负责（模型失败
+        # 在 client 层已记录，非模型异常不应计入 dashscope 熔断）。
         final_status = 500
-        if breaker is not None:
-            breaker.record_failure("dashscope")
         cancel_event.set()
         raise
     finally:

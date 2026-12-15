@@ -280,3 +280,90 @@ class TestStreamChat(unittest.TestCase):
         self.assertEqual(body["tool_choice"], "auto")
         self.assertEqual(len(body["tools"]), 1)
 
+
+class _FakeBreaker:
+    """记录 success/failure 调用次数的熔断器替身。"""
+
+    def __init__(self) -> None:
+        self.success_count = 0
+        self.failure_count = 0
+
+    def record_success(self, name: str) -> None:
+        """记录一次成功。"""
+        self.success_count += 1
+
+    def record_failure(self, name: str) -> None:
+        """记录一次失败。"""
+        self.failure_count += 1
+
+
+class TestBreakerTracking(unittest.TestCase):
+    """阶段5：聊天客户端注入熔断器后，模型调用成功/失败应计入熔断状态。"""
+
+    def setUp(self):
+        """构造与 TestDashScopeChatClient 相同的测试配置。"""
+        with patch.dict(
+            os.environ,
+            {
+                "DASHSCOPE_API_KEY": "test-key",
+                "DASHSCOPE_BASE_URL": "https://example.com/v1",
+                "DASHSCOPE_CHAT_MODEL": "qwen-test",
+            },
+            clear=True,
+        ):
+            self.settings = Settings.from_env(dotenv_path=None)
+
+    def test_success_call_records_success(self) -> None:
+        """非流式调用成功应 record_success 一次。"""
+        breaker = _FakeBreaker()
+        client = DashScopeChatClient(self.settings, session=_Session(), breaker=breaker)
+        answer = client.answer("问题", "系统提示", ["证据块A"])
+        self.assertEqual(answer, "最大降水量303mm [C1]")
+        self.assertEqual(breaker.success_count, 1)
+        self.assertEqual(breaker.failure_count, 0)
+
+    def test_http_failure_records_failure(self) -> None:
+        """HTTP 500 应 record_failure 一次并继续抛出异常。"""
+        breaker = _FakeBreaker()
+        session = _Session()
+        session.fail_status = 500  # 由 _Session 支持
+        # 直接构造一个返回 500 的 session
+        class _FailSession:
+            def post(self, endpoint, **kwargs):
+                resp = _Response()
+                resp.status_code = 500
+                resp.text = "{\"error\":\"model not found\"}"
+                return resp
+        client = DashScopeChatClient(self.settings, session=_FailSession(), breaker=breaker)
+        with self.assertRaises(RuntimeError):
+            client.answer("问题", "系统提示", ["证据块A"])
+        self.assertEqual(breaker.failure_count, 1)
+        self.assertEqual(breaker.success_count, 0)
+
+    def test_without_breaker_unchanged(self) -> None:
+        """未注入熔断器时行为不变（不抛 AttributeError）。"""
+        client = DashScopeChatClient(self.settings, session=_Session())
+        answer = client.answer("问题", "系统提示", ["证据块A"])
+        self.assertEqual(answer, "最大降水量303mm [C1]")
+
+    def test_stream_failure_records_failure(self) -> None:
+        """流式调用迭代期间 HTTP 失败应 record_failure。"""
+        breaker = _FakeBreaker()
+        class _FailStreamResp(_Response):
+            """支持 with 上下文协议的失败响应。"""
+            def __enter__(self):
+                return self
+            def __exit__(self, *exc):
+                return False
+        class _FailStreamSession:
+            def post(self, endpoint, **kwargs):
+                resp = _FailStreamResp()
+                resp.status_code = 500
+                resp.text = "{\"error\":\"bad\"}"
+                return resp
+        client = DashScopeChatClient(self.settings, session=_FailStreamSession(), breaker=breaker)
+        gen = client.stream_chat([{"role": "user", "content": "问题"}])
+        with self.assertRaises(RuntimeError):
+            list(gen)
+        self.assertEqual(breaker.failure_count, 1)
+        self.assertEqual(breaker.success_count, 0)

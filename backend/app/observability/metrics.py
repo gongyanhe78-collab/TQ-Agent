@@ -286,6 +286,7 @@ def _normalize_route(value: object) -> str:
         "query_document", "query_stream", "agent_loop", "hybrid",
         "structured_cases", "similar_cases", "general_chat",
         "general_chat_upgraded", "duplicate", "cancelled", "degraded",
+          "ab_A", "ab_B",
         "auth", "sessions", "memory", "metrics", "health", "other",
     }:
         return raw
@@ -318,7 +319,7 @@ def _normalize_status(value: object) -> str:
 def _normalize_model_kind(value: object) -> str:
     """把模型类型映射为固定枚举。"""
     kind = str(value or "").lower()
-    return kind if kind in {"chat", "embedding", "rerank", "intent", "other"} else "other"
+    return kind if kind in {"chat", "supervisor", "embedding", "rerank", "intent", "other"} else "other"
 
 
 def _safe_label(value: object) -> str:

@@ -223,6 +223,9 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
         open_seconds=resolved.circuit_breaker_open_seconds,
         half_open_max=resolved.circuit_breaker_half_open_max,
     )
+    # 阶段5：把熔断器注入聊天客户端。模型调用失败（无论是否被 Supervisor
+    # 降级链吞掉）都在客户端层累计连续失败，SSE 主路径熔断才能真正触发。
+    chat.breaker = circuit_breaker
 
     # ---- 阶段6：内容安全（输入拦截 / 输出打码） ----
     from app.security.content_safety import ContentSafety

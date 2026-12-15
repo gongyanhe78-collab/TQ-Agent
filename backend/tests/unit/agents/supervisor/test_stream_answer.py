@@ -233,3 +233,56 @@ class SplitSentencesTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ContextAwareSupervisor(SupervisorAgent):
+    """记录后台线程读到的 request_id / 灰度，验证 contextvars 跨线程传播。"""
+
+    def __init__(self) -> None:
+        """初始化读取结果容器。"""
+        self.seen = {}
+
+    def answer(self, question, filters=None, top_k=10, request_id="", on_event=None, on_delta=None, session_id=None, user_id="anonymous", cancel_event=None):
+        """在 worker 线程读取 contextvars 并记录。"""
+        from app.core.langfuse import current_request_id
+        from app.core.config_ctx import current_model_resolution_for
+        self.seen["request_id"] = current_request_id()
+        chat = current_model_resolution_for("chat")
+        self.seen["chat_model"] = chat.get("model") if chat else None
+        return {
+            "question": question,
+            "answer": "结论",
+            "route": "agent_loop",
+            "llm_used": True,
+            "llm_status": "ok",
+            "filters": {},
+            "reference_cases": [],
+            "cases": [],
+            "chunks": [],
+            "images": [],
+            "citations": [],
+            "warnings": [],
+            "slots": {},
+            "agent_runs": [],
+            "termination_reason": "completed",
+            "budget": {"steps": 0, "model_calls": 0, "tool_calls": 0},
+        }
+
+
+class ContextVarPropagationTest(unittest.TestCase):
+    """stream_answer 的后台线程应继承主线程的 request_id / 模型灰度（ContextVar）。"""
+
+    def test_worker_thread_inherits_request_context(self) -> None:
+        """threading.Thread 通过 copy_context 继承 request_id 与灰度槽位。"""
+        from app.core.langfuse import set_request_id
+        from app.core.config_ctx import set_model_resolution
+        set_request_id("ctx-e2e-001")
+        set_model_resolution({
+            "chat": {"model": "qwen-gray", "variant": "v1", "config_version": 1, "key": "dashscope_chat_model"},
+            "supervisor": {"model": "qwen-super", "variant": "v1", "config_version": 1, "key": "dashscope_supervisor_model"},
+        })
+        fake = ContextAwareSupervisor()
+        events = list(fake.stream_answer("测试问题", top_k=5))
+        self.assertGreater(len(events), 0)
+        self.assertEqual(fake.seen["request_id"], "ctx-e2e-001")
+        self.assertEqual(fake.seen["chat_model"], "qwen-gray")

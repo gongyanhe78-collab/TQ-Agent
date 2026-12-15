@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from functools import wraps
 from typing import Any
 
 import requests
@@ -22,6 +23,61 @@ from app.observability.metrics import record_model_call, record_model_variant
 
 
 # 开放域联网搜索的系统提示：不携带本地知识库上下文，基于联网结果客观回答。
+def _breaker_track(fn: Any) -> Any:
+    """非流式模型调用熔断计数：成功清零连续失败、异常记失败后重抛。
+
+    参数说明：
+        fn: DashScopeChatClient 的模型调用方法。
+    返回：
+        包装后的方法；客户端未注入熔断器时行为不变。
+    """
+
+    @wraps(fn)
+    def wrapper(self: "DashScopeChatClient", *args: Any, **kwargs: Any) -> Any:
+        breaker = getattr(self, "breaker", None)
+        try:
+            result = fn(self, *args, **kwargs)
+        except Exception:
+            if breaker is not None:
+                breaker.record_failure("dashscope")
+            raise
+        if breaker is not None:
+            breaker.record_success("dashscope")
+        return result
+
+    return wrapper
+
+
+def _breaker_track_stream(fn: Any) -> Any:
+    """流式模型调用熔断计数：迭代期间异常记失败，正常耗尽记成功。
+
+    参数说明：
+        fn: DashScopeChatClient 的流式模型调用方法。
+    返回：
+        包装后的生成器方法；客户端未注入熔断器时行为不变。
+    """
+
+    @wraps(fn)
+    def wrapper(self: "DashScopeChatClient", *args: Any, **kwargs: Any) -> Iterator[Any]:
+        gen = fn(self, *args, **kwargs)
+        breaker = getattr(self, "breaker", None)
+
+        def wrapped() -> Iterator[Any]:
+            try:
+                for item in gen:
+                    yield item
+            except Exception:
+                if breaker is not None:
+                    breaker.record_failure("dashscope")
+                raise
+            if breaker is not None:
+                breaker.record_success("dashscope")
+
+        return wrapped()
+
+    return wrapper
+
+
 _GENERAL_CHAT_SYSTEM_PROMPT = (
     "你是一个气象与通用知识助手。用户的问题与本地气象知识库（山西省历史灾害个例、"
     "统计、相似个例、图件）无关时，请基于联网搜索结果客观、简洁地回答；"
@@ -37,9 +93,21 @@ class DashScopeChatClient:
         session: 可注入的 requests.Session，便于复用连接和单元测试。
     """
 
-    def __init__(self, settings: Settings, session: requests.Session | None = None):
+    def __init__(
+        self,
+        settings: Settings,
+        session: requests.Session | None = None,
+        breaker: Any | None = None,
+    ):
+        """
+        参数说明：
+            settings: 项目配置。
+            session: 可注入的 requests.Session。
+            breaker: 可选熔断器（阶段5）；注入后模型调用失败在客户端层累计连续失败。
+        """
         self.settings = settings
         self.session = session or requests.Session()
+        self.breaker = breaker
 
     def is_available(self) -> bool:
         """是否已配置云端聊天模型访问凭据。"""
@@ -67,6 +135,7 @@ class DashScopeChatClient:
             return getattr(self.settings, "dashscope_supervisor_model", "") or self.settings.dashscope_chat_model
         return self.settings.dashscope_chat_model
 
+    @_breaker_track
     def answer(
         self,
         question: str,
@@ -133,6 +202,7 @@ class DashScopeChatClient:
             )
             return content
 
+    @_breaker_track_stream
     def stream_answer(
         self,
         question: str,
@@ -167,6 +237,7 @@ class DashScopeChatClient:
                     yield delta
 
 
+    @_breaker_track_stream
     def stream_chat(
         self,
         messages: list[dict[str, Any]],
@@ -188,7 +259,8 @@ class DashScopeChatClient:
                   "usage": 用量或 None, "finish_reason": 结束原因或 None} 的迭代器。
         """
         resolved_model = self._resolve_chat_model(model, role)
-        record_model_variant("chat", resolved_model)
+        # 主 Agent（role=supervisor）与子 Agent（role=chat）分开计数，供 Grafana 按 kind 对比。
+        record_model_variant(role, resolved_model)
         body: dict[str, Any] = {
             "model": resolved_model,
             "temperature": temperature,
@@ -216,6 +288,7 @@ class DashScopeChatClient:
                     yield chunk
             _record_chat_metrics(usage)
 
+    @_breaker_track
     def answer_general(
 
         self,
@@ -261,6 +334,7 @@ class DashScopeChatClient:
             }, usage_details=result.get("usage") or {})
             return content
 
+    @_breaker_track_stream
     def stream_general(
         self,
         question: str,
@@ -305,6 +379,7 @@ class DashScopeChatClient:
                 if delta:
                     yield delta
 
+    @_breaker_track
     def chat(
         self,
         messages: list[dict[str, Any]],
@@ -331,7 +406,8 @@ class DashScopeChatClient:
             无 tool_calls 时 tool_calls 为空列表。
         """
         resolved_model = self._resolve_chat_model(model, role)
-        record_model_variant("chat", resolved_model)
+        # 主 Agent（role=supervisor）与子 Agent（role=chat）分开计数，供 Grafana 按 kind 对比。
+        record_model_variant(role, resolved_model)
         body: dict[str, Any] = {
             "model": resolved_model,
             "temperature": temperature,
@@ -391,6 +467,7 @@ class DashScopeChatClient:
             }, usage_details=usage)
             return {"content": content, "tool_calls": tool_calls, "usage": usage}
 
+    @_breaker_track
     def normalize_feedback_guidance(
         self,
         original_question: str,
@@ -500,6 +577,7 @@ class DashScopeChatClient:
             )
 
 
+    @_breaker_track
     def _request_chat(self, body: dict[str, Any]) -> dict[str, Any]:
         """发送 chat 请求并返回 JSON payload（请求/状态码/超时统一处理）。
 
