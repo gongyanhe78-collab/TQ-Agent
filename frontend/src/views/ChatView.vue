@@ -35,7 +35,7 @@
 
 <script setup>
 
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import { ElMessage } from "element-plus";
 import ChatPanel from "../components/ChatPanel.vue";
 import SessionList from "../components/SessionList.vue";
@@ -47,6 +47,7 @@ import { useAuthSession } from "../components/auth/useAuthSession";
 import { buildDisplayedMessages, resolveVersionGroup } from "../messageVersions";
 import {
   deleteSession,
+  extractSession,
   fetchSessionMessages,
   flushSession,
   getApiErrorMessage,
@@ -69,6 +70,12 @@ const displayMessages = computed(() =>
 const queryLoading = ref(false);
 const sessions = ref([]);
 const activeSessionId = ref("");
+// 长期画像空闲提取：最后一次交互时间与上次提取时间（毫秒时间戳）。
+const lastInteractionAt = ref(Date.now());
+const lastExtractAt = ref(0);
+let idleTimer = null;
+// 空闲触发延迟（秒），与后端 MEMORY_EXTRACT_IDLE_SECONDS 默认值一致。
+const PROFILE_EXTRACT_IDLE_SECONDS = 120;
 const sessionLoading = ref(false);
 const sidebarCollapsed = ref(false);
 const memoryDialogVisible = ref(false);
@@ -78,6 +85,21 @@ let userStopped = false;
 
 onMounted(() => {
   loadSessions();
+  // 空闲定时：当前会话最后交互超过阈值后，异步触发画像提取（不阻塞聊天）。
+  idleTimer = setInterval(() => {
+    if (!activeSessionId.value || queryLoading.value) return;
+    const now = Date.now();
+    if (now - lastInteractionAt.value < PROFILE_EXTRACT_IDLE_SECONDS * 1000) return;
+    if (now - lastExtractAt.value < PROFILE_EXTRACT_IDLE_SECONDS * 1000) return;
+    lastExtractAt.value = now;
+    extractSession(activeSessionId.value).catch(() => {
+      // 提取失败静默，等待下一次空闲触发重试。
+    });
+  }, 30 * 1000);
+});
+
+onBeforeUnmount(() => {
+  if (idleTimer) clearInterval(idleTimer);
 });
 
 // 进入管理员后台（App 级路由守卫会再次校验角色）。
@@ -415,6 +437,7 @@ const streamAssistantAnswer = async (question, assistantMessage, extraPayload = 
   } finally {
     if (activeStreamController === controller) activeStreamController = null;
     queryLoading.value = false;
+    lastInteractionAt.value = Date.now();
   }
 };
 
@@ -424,6 +447,7 @@ const handleQuery = async (question) => {
   if (!text || queryLoading.value) return;
   userStopped = false;
   pushLocalMessage("user", text);
+  lastInteractionAt.value = Date.now();
   const assistantMessage = pushLocalMessage("assistant", "");
   queryLoading.value = true;
   await streamAssistantAnswer(text, assistantMessage);

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -157,29 +158,101 @@ def list_all_memories(
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ) -> dict[str, Any]:
-    """列出所有用户的长期记忆画像（user_profiles），用于记忆治理。"""
+    """按用户聚合展示长期记忆画像（memory_items 结构化事实，替代 user_profiles）。
+
+    memory_items 已合并 user_profiles 成为唯一画像事实表：每用户聚合
+    preferences={field_key: field_value 最新值}、profile_version=MAX(version)、
+    updated_at=MAX、memory_count=条数；只展示有 active/candidate 画像的用户。
+
+    参数说明：
+        services: 服务容器，读取 SQLAlchemy 引擎。
+        admin: 管理员身份（RBAC 校验）。
+        limit/offset: 分页参数。
+    """
     engine = getattr(services, "engine", None)
     if engine is None:
         raise HTTPException(status_code=503, detail="数据服务未就绪")
-    from app.db.models import UserProfile
-    from sqlalchemy import asc, func, select
+    from app.db.models import MemoryItem, User
+    from sqlalchemy import desc, func, select
     from sqlalchemy.orm import Session
 
+    active_status = ("active", "candidate")
     with Session(engine) as session:
-        total = session.scalar(select(func.count()).select_from(UserProfile)) or 0
-        rows = session.scalars(
-            select(UserProfile).order_by(asc(UserProfile.updated_at)).limit(limit).offset(offset)
+        total = session.scalar(
+            select(func.count(func.distinct(MemoryItem.user_id))).where(
+                MemoryItem.status.in_(active_status),
+                MemoryItem.deleted_at.is_(None),
+            )
+        ) or 0
+        rows = session.execute(
+            select(
+                MemoryItem.user_id,
+                func.max(MemoryItem.updated_at).label("updated_at"),
+                func.max(MemoryItem.version).label("profile_version"),
+                func.count(MemoryItem.memory_id).label("memory_count"),
+            )
+            .where(
+                MemoryItem.status.in_(active_status),
+                MemoryItem.deleted_at.is_(None),
+            )
+            .group_by(MemoryItem.user_id)
+            .order_by(desc(func.max(MemoryItem.updated_at)))
+            .limit(limit)
+            .offset(offset)
         ).all()
-        items = [
-            {
-                "user_id": row.user_id,
-                "display_name": row.display_name,
-                "preferences": row.preferences or {},
-                "profile_version": row.profile_version,
-                "updated_at": row.updated_at.isoformat() if row.updated_at else "",
-            }
-            for row in rows
-        ]
+        user_ids = [str(row.user_id) for row in rows]
+        detail_rows: list[Any] = []
+        if user_ids:
+            detail_rows = list(
+                session.scalars(
+                    select(MemoryItem).where(
+                        MemoryItem.user_id.in_(user_ids),
+                        MemoryItem.status.in_(active_status),
+                        MemoryItem.deleted_at.is_(None),
+                    )
+                ).all()
+            )
+        usernames: dict[str, str] = {}
+        if user_ids:
+            user_rows = session.execute(
+                select(User.user_id, User.username).where(User.user_id.in_(user_ids))
+            ).all()
+            usernames = {str(uid): str(uname) for uid, uname in user_rows}
+    # 内存聚合：preferences 只保留同 key 最新值（按 updated_at 倒序取首个）。
+    detail_rows.sort(key=lambda item: item.updated_at or datetime.min, reverse=True)
+    per_user: dict[str, dict[str, Any]] = {}
+    for item in detail_rows:
+        user_id = str(item.user_id)
+        entry = per_user.setdefault(
+            user_id, {"preferences": {}, "version": 0, "count": 0, "updated_at": None}
+        )
+        entry["count"] = int(entry.get("count") or 0) + 1
+        key = str(item.field_key or item.memory_type or "").strip()
+        value = str(item.field_value or item.content or "").strip()
+        if key and value and key not in (entry.get("preferences") or {}):
+            entry["preferences"][key] = value
+        entry["version"] = max(int(entry.get("version") or 0), int(item.version or 1))
+        item_time = item.updated_at
+        if entry.get("updated_at") is None or item_time > entry["updated_at"]:
+            entry["updated_at"] = item_time
+    items = []
+    for row in rows:
+        user_id = str(row.user_id)
+        entry = per_user.get(user_id) or {}
+        username = usernames.get(user_id, "")
+        items.append({
+            "user_id": user_id,
+            "username": username,
+            "display_name": username,
+            "preferences": entry.get("preferences") or {},
+            "profile_version": int(entry.get("version") or row.profile_version or 1),
+            "updated_at": (
+                (entry.get("updated_at") or row.updated_at).isoformat()
+                if (entry.get("updated_at") or row.updated_at)
+                else ""
+            ),
+            "memory_count": int(entry.get("count") or row.memory_count or 0),
+        })
     return {"items": items, "total": int(total)}
 
 
@@ -190,29 +263,20 @@ def delete_user_memories(
     services: ServicesDep,
     admin: AdminUserDep,
 ) -> dict[str, Any]:
-    """清空指定用户的长期记忆画像（user_profiles 行删除）。"""
-    engine = getattr(services, "engine", None)
-    if engine is None:
-        raise HTTPException(status_code=503, detail="数据服务未就绪")
-    from app.db.models import UserProfile
-    from sqlalchemy.orm import Session
-
-    deleted = False
-    with Session(engine) as session:
-        row = session.get(UserProfile, user_id)
-        if row is not None:
-            session.delete(row)
-            session.commit()
-            deleted = True
-    if not deleted:
+    """清空指定用户的长期记忆画像（软删全部 active/candidate，联动向量与缓存）。"""
+    service_factory = getattr(services, "memory_service_for", None)
+    if service_factory is None:
+        raise HTTPException(status_code=503, detail="记忆服务未就绪")
+    result = service_factory(user_id).delete_all_for_user(user_id)
+    if result.get("status") == "not_found":
         raise HTTPException(status_code=404, detail="该用户无记忆画像")
     record_audit(
         _audit_repo(services),
         action="delete_memory",
         user_id=str(admin.get("user_id")),
         request=request,
-        target_type="user_profile",
+        target_type="memory_items",
         target_id=user_id,
-        detail={"scope": "profile"},
+        detail={"scope": "all", "deleted": int(result.get("deleted") or 0)},
     )
     return {"ok": True}

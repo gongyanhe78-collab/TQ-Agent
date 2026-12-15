@@ -19,13 +19,27 @@
     <ul v-else class="memory-list">
       <li v-for="memory in memories" :key="memory.memory_id" class="memory-item">
         <div class="memory-main">
-          <div class="memory-content" :title="memory.content">{{ memory.content }}</div>
+          <div class="memory-content">
+            <el-tag size="small" type="warning" class="memory-category-tag">
+              {{ categoryLabel(memory) }}
+            </el-tag>
+            <span class="memory-text" :title="displayText(memory)">{{ displayText(memory) }}</span>
+          </div>
+          <div
+            v-if="memory.summary && memory.summary !== displayValue(memory)"
+            class="memory-summary"
+          >
+            {{ memory.summary }}
+          </div>
           <div class="memory-meta">
             <el-tag size="small" :type="memory.status === 'active' ? 'success' : 'info'">
               {{ memory.status === "active" ? "已生效" : "候选" }}
             </el-tag>
-            <el-tag size="small" type="warning">{{ memory.memory_type }}</el-tag>
+            <el-tag size="small" type="info">
+              {{ memory.extraction_mode === "legacy" ? "旧数据" : "结构化" }}
+            </el-tag>
             <span class="memory-confidence">置信度 {{ Math.round((memory.confidence || 0) * 100) }}%</span>
+            <span v-if="memory.updated_at" class="memory-time">{{ formatTime(memory.updated_at) }}</span>
           </div>
         </div>
         <div class="memory-actions">
@@ -59,6 +73,42 @@ const emit = defineEmits(["close"]);
 
 const memories = ref([]);
 const loading = ref(false);
+
+// 画像类别展示名（结构化 category → 中文；legacy 用 memory_type 兜底）。
+const categoryLabels = {
+  preference: "偏好",
+  region: "关注区域",
+  disaster: "关注灾种",
+  habit: "分析习惯",
+  style: "风格",
+  identity: "身份",
+  other: "其他",
+};
+
+// 分类标签：结构化行用 category，旧数据行用 memory_type。
+const categoryLabel = (memory) => {
+  const category = memory.category || memory.memory_type;
+  return categoryLabels[category] || category || "偏好";
+};
+
+// 主文本：结构化行渲染「key：value」，旧数据行直接展示内容。
+const displayText = (memory) => {
+  if (memory.field_key && memory.field_value) {
+    return `${memory.field_key}：${memory.field_value}`;
+  }
+  return memory.content || "";
+};
+
+// 取值文本（摘要对比用）：结构化行取 field_value，旧数据行取 content。
+const displayValue = (memory) => memory.field_value || memory.content || "";
+
+// 时间展示：ISO 字符串转本地时间。
+const formatTime = (value) => {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return date.toLocaleString("zh-CN");
+};
 
 const loadMemories = async () => {
   if (!props.visible) return;
@@ -118,6 +168,29 @@ const handleDelete = async (memory) => {
   font-size: 13px;
   padding: 24px 0;
   text-align: center;
+}
+.memory-content {
+  align-items: flex-start;
+  display: flex;
+  gap: 6px;
+  line-height: 1.5;
+}
+.memory-category-tag {
+  flex-shrink: 0;
+}
+.memory-text {
+  word-break: break-all;
+}
+.memory-summary {
+  color: #909399;
+  font-size: 12px;
+  line-height: 1.5;
+  margin-top: 4px;
+  padding-left: 2px;
+}
+.memory-time {
+  color: #c0c4cc;
+  font-size: 12px;
 }
 .memory-list {
   list-style: none;

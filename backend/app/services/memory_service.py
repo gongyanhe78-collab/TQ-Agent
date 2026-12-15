@@ -160,6 +160,27 @@ class MemoryService:
         self._profile_cache_invalidate(user_id)
         return {"status": "deleted", "memory_id": memory_id, "user_id": user_id}
 
+    def delete_all_for_user(self, user_id: str) -> dict[str, Any]:
+        """清空指定用户全部 active/candidate 画像（admin 记忆治理）。
+
+        软删权威事实并联动清理向量索引与画像缓存。
+
+        参数说明：
+            user_id: 目标用户编号。
+        返回：
+            {"status": "deleted"|"not_found", "deleted": 条数, "user_id": ...}。
+        """
+        deleted_ids = self.repository.soft_delete_user_memories(user_id)
+        if not deleted_ids:
+            return {"status": "not_found", "deleted": 0, "user_id": user_id}
+        if self.vector_store is not None:
+            try:
+                self.vector_store.delete_memories(deleted_ids, user_id=user_id)
+            except Exception as exc:
+                LOGGER.warning("[记忆] 批量删除向量失败: %s", exc)
+        self._profile_cache_invalidate(user_id)
+        return {"status": "deleted", "deleted": len(deleted_ids), "user_id": user_id}
+
     # ---------- 候选抽取与确认 ----------
 
     def extract_candidates(
@@ -271,6 +292,71 @@ class MemoryService:
                 results.append(existing)
         return results
 
+    def upsert_profile_extractions(
+        self,
+        user_id: str,
+        extractions: list[dict[str, Any]],
+        *,
+        source_session_id: str | None = None,
+        source_message_id: int | None = None,
+        default_status: str = "active",
+        min_confidence: float = 0.6,
+        low_confidence: str = "keep",
+    ) -> list[dict[str, Any]]:
+        """把 LLM 提取的结构化画像字段幂等写入 memory_items（合并去重）。
+
+        同一用户同一 (category, field_key) 只保留一条当前生效行（覆盖升级，
+        version+1），与 user_profiles.preferences 的增量合并语义等价；
+        无画像（has_profile=false）时调用方不会传 extractions，本方法不写任何行。
+
+        参数说明：
+            user_id: 当前用户编号。
+            extractions: ProfileExtractor 归一化后的字段列表（含 category/key/
+                value/confidence/summary/quote/custom_key）。
+            source_session_id: 提取来源会话编号。
+            source_message_id: 提取覆盖到的最新消息编号。
+            default_status: 置信度达标时的默认状态（默认 active）。
+            min_confidence: 置信度阈值；低于阈值按 low_confidence 策略处理。
+            low_confidence: keep=写 candidate；discard=丢弃。
+        返回：
+            写入/更新后的记忆字典列表。
+        """
+        results: list[dict[str, Any]] = []
+        changed = False
+        for item in extractions or []:
+            confidence = float(item.get("confidence") or 0.0)
+            if confidence < float(min_confidence or 0.0):
+                if low_confidence != "keep":
+                    continue
+                status = "candidate"
+            else:
+                status = str(default_status or "active") or "active"
+            created = self.repository.upsert_profile_field(
+                user_id,
+                category=str(item.get("category") or "other"),
+                field_key=str(item.get("key") or ""),
+                field_value=str(item.get("value") or ""),
+                summary=str(item.get("summary") or ""),
+                confidence=confidence,
+                status=status,
+                source_session_id=source_session_id,
+                source_message_id=source_message_id,
+                extraction_mode="llm",
+                metadata={
+                    "quote": str(item.get("quote") or ""),
+                    "custom_key": bool(item.get("custom_key")),
+                    "extracted_at": utc_now().isoformat(),
+                },
+            )
+            if created:
+                results.append(created)
+                changed = True
+                if created.get("status") == "active":
+                    self._upsert_vector(created)
+        if changed:
+            self._profile_cache_invalidate(user_id)
+        return results
+
     # ---------- 内部实现 ----------
 
     def _query_embedding(self) -> list[float] | None:
@@ -294,7 +380,7 @@ class MemoryService:
             vectors = self.embedding_client.embed_texts([memory.get("content") or ""])
             row = dict(memory)
             row["dense_vector"] = list(vectors[0]) if vectors else []
-            row["summary"] = row.get("content")
+            row["summary"] = row.get("summary") or row.get("content")
             self.vector_store.upsert_memories([row])
         except Exception as exc:
             LOGGER.warning("[记忆] 向量写入失败，PG 权威仍保留: %s", exc)
@@ -391,37 +477,39 @@ class MemoryService:
     # ---------- 画像缓存 ----------
 
     def _profile_text(self, user_id: str, limit: int = 10) -> str:
-        """从 PG 权威构建画像文本（结构化偏好 + 摘要型 active 记忆）。
+        """从 memory_items 权威构建画像文本（结构化 key：value + legacy 摘要）。
+
+        memory_items 已合并 user_profiles 成为唯一长期记忆/画像事实表，
+        画像文本直接读 active 结构化行渲染为「key：value」；legacy 存量行
+        仍按摘要内容渲染并过滤原始问句型记忆。
 
         参数说明：
             user_id: 当前用户编号。
             limit: 参与画像的 active 记忆条数上限。
         返回：
-            画像文本（≤ _PROFILE_TEXT_LIMIT 字）；原始问句型记忆会被过滤。
+            画像文本（≤ _PROFILE_TEXT_LIMIT 字）。
         """
         lines: list[str] = []
-        profile = self.repository.profile_get(user_id)
-        if profile:
-            preferences = profile.get("preferences") or {}
-            for key, value in preferences.items():
-                value_text = str(value or "").strip()
-                if value_text:
-                    lines.append(f"{key}：{value_text}")
-        # 多取一倍再过滤，保证过滤后仍有足够条数；原文型记忆不进入画像。
         memories = self.repository.list_active(
             user_id, limit=max(1, int(limit) * 2)
         )
         seen: set[str] = set()
         for memory in memories:
-            content = str(memory.get("content") or "").strip()
-            if not content or self._is_raw_query_like(content):
-                continue
+            field_key = str(memory.get("field_key") or "").strip()
+            field_value = str(memory.get("field_value") or "").strip()
+            if field_key and field_value:
+                line = f"{field_key}：{field_value}"
+            else:
+                content = str(memory.get("content") or "").strip()
+                if not content or self._is_raw_query_like(content):
+                    continue
+                line = content
             # 归一化去重（折叠空白），避免同一偏好多份重复。
-            key = "".join(content.split())
-            if key in seen:
+            normalized = "".join(line.split())
+            if normalized in seen:
                 continue
-            seen.add(key)
-            lines.append(content)
+            seen.add(normalized)
+            lines.append(line)
             if len(lines) >= max(1, int(limit)):
                 break
         return "；".join(lines)[:_PROFILE_TEXT_LIMIT]

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,8 @@ from app.api.schemas.sessions import (
 from app.services.report_export.conversation_report import ConversationReportBuilder
 from app.services.report_export.report_title import report_title
 from app.services.report_export.shared_page import render_shared_message
+
+LOGGER = logging.getLogger("uvicorn.error")
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
 
@@ -92,15 +95,23 @@ def delete_session(
 
 
 @router.post("/{session_id}/flush")
-def flush_session(
+async def flush_session(
     session_id: str,
     store: SessionStoreDep,
     persistence: SessionPersistenceDep,
+    services: ServicesDep,
     user: CurrentUserDep,
 ) -> dict[str, Any]:
-    """强制把写缓冲落库（切换/离开会话时调用，幂等）。"""
+    """强制把写缓冲落库（切换/离开会话时调用，幂等），并联动调度长期画像提取。"""
     _require_session(store, session_id)
     count = persistence.flush(str(user["user_id"]), session_id)
+    # 长期画像提取联动：落库成功后异步调度（fire-and-forget，不阻塞 flush 响应）。
+    tasks_for = getattr(services, "profile_extract_tasks_for", None)
+    if tasks_for is not None:
+        try:
+            tasks_for().schedule(str(user["user_id"]), str(session_id))
+        except Exception as exc:  # noqa: BLE001 - 提取调度失败不阻塞切换
+            LOGGER.warning("[画像提取] flush 联动调度失败 session_id=%s: %s", session_id, exc)
     return {"ok": True, "flushed": count}
 
 

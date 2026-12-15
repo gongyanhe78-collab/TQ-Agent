@@ -190,7 +190,7 @@ class MilvusMemoryStore:
             "dense_vector": [float(value) for value in dense_vector],
             "source_message_id": int(memory.get("source_message_id") or 0),
             "version": int(memory.get("version") or 1),
-            "created_at": int(memory.get("created_at") or 0),
+            "created_at": _to_epoch_seconds(memory.get("created_at")),
         }
 
     def _hit_to_memory(self, hit: dict[str, Any]) -> dict[str, Any]:
@@ -272,6 +272,27 @@ class MilvusMemoryStore:
         """阻止关闭后的 Milvus 资源继续被业务使用。"""
         if self._closed:
             raise RuntimeError("Milvus memory vector store is closed")
+
+
+def _to_epoch_seconds(value: Any) -> int:
+    """把 created_at 归一化为 epoch 秒（Milvus INT64 字段要求）。
+
+    说明：memory_repository._memory_dict 返回带时区的 ISO 字符串，
+    兼容传入 epoch 数值/字符串两种情况；解析失败时返回 0 避免阻断写入。
+    """
+    if value is None or value == "":
+        return 0
+    if isinstance(value, (int, float)):
+        return int(value)
+    text = str(value).strip()
+    if text.isdigit():
+        return int(text)
+    from datetime import datetime
+    try:
+        parsed = datetime.fromisoformat(text)
+        return int(parsed.timestamp())
+    except (TypeError, ValueError):
+        return 0
 
 
 def _flatten_search_rows(rows: list[Any]) -> list[dict[str, Any]]:

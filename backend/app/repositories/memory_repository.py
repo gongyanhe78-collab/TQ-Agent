@@ -6,11 +6,17 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine, exists, func, select
 from sqlalchemy.orm import Session
 
 from app.db.base import utc_now
-from app.db.models import MemoryItem, UserProfile
+from app.db.models import (
+    ChatSession,
+    MemoryItem,
+    Message,
+    ProfileExtractionCursor,
+    UserProfile,
+)
 
 
 def _as_utc(value: datetime | None) -> datetime | None:
@@ -55,8 +61,18 @@ class MemoryRepository:
         version: int = 1,
         metadata: dict[str, Any] | None = None,
         now: datetime | None = None,
+        category: str | None = None,
+        field_key: str | None = None,
+        field_value: str | None = None,
+        summary: str | None = None,
+        extraction_mode: str | None = None,
     ) -> dict[str, Any]:
-        """创建一条记忆事实并返回安全字段。"""
+        """创建一条记忆事实并返回安全字段。
+
+        参数说明：
+            category/field_key/field_value/summary/extraction_mode: 结构化画像字段，
+                为空时写入 legacy 规则行（保持旧行为兼容）。
+        """
         memory_id = f"memory-{uuid4().hex[:16]}"
         created_at = now or utc_now()
         with Session(self.engine) as session:
@@ -72,6 +88,11 @@ class MemoryRepository:
                 source_message_id=source_message_id,
                 version=max(1, int(version)),
                 memory_metadata=dict(metadata or {}),
+                category=str(category) if category is not None else None,
+                field_key=str(field_key) if field_key is not None else None,
+                field_value=str(field_value) if field_value is not None else None,
+                summary=str(summary) if summary is not None else None,
+                extraction_mode=str(extraction_mode) if extraction_mode is not None else None,
                 created_at=created_at,
                 updated_at=created_at,
             )
@@ -218,6 +239,9 @@ class MemoryRepository:
                 return None
             if content is not None:
                 row.content = str(content)
+                # 结构化行编辑正文时同步 summary，保证 Milvus 摘要与弹窗展示一致。
+                if row.field_key and row.field_value:
+                    row.summary = str(content)
             if memory_type is not None:
                 row.memory_type = str(memory_type)
             if confidence is not None:
@@ -298,7 +322,286 @@ class MemoryRepository:
             session.commit()
             return self.profile_get(user_id) or {}
 
+    # ---------- 长期画像结构化字段（memory_items 合并 user_profiles 语义） ----------
+
+    def find_by_category_key(
+        self,
+        user_id: str,
+        category: str,
+        field_key: str,
+    ) -> dict[str, Any] | None:
+        """按 (category, field_key) 查当前生效（active/candidate 未删除）的结构化画像行。
+
+        参数说明：
+            user_id: 当前用户编号。
+            category: 画像类别（preference/region/disaster/habit/style/identity/other）。
+            field_key: 结构化键（关注灾种/关注区域/分析习惯/回复格式/汇报风格/单位/身份/其他）。
+        返回：
+            记忆字典；不存在返回 None。
+        """
+        with Session(self.engine) as session:
+            row = self._find_by_category_key(session, user_id, category, field_key)
+            return self._memory_dict(row) if row else None
+
+    def upsert_profile_field(
+        self,
+        user_id: str,
+        *,
+        category: str,
+        field_key: str,
+        field_value: str,
+        summary: str | None = None,
+        confidence: float = 0.0,
+        status: str = "active",
+        source_session_id: str | None = None,
+        source_message_id: int | None = None,
+        extraction_mode: str = "llm",
+        metadata: dict[str, Any] | None = None,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """结构化画像字段合并写入（合并 user_profiles.preferences 的增量合并语义）。
+
+        同一用户同一 (category, field_key) 只保留一条当前生效行：
+        已存在则覆盖值并 version+1、刷新来源与元数据；不存在则新建。
+        新提取为 candidate 时不会把已有 active 行降级。
+
+        参数说明：
+            user_id: 当前用户编号。
+            category: 画像类别。
+            field_key: 结构化键。
+            field_value: 结构化值。
+            summary: 一句话可读摘要（缺省用 key：value 拼接）。
+            confidence: 置信度（0~1）。
+            status: 目标状态（active/candidate）。
+            source_session_id/source_message_id: 提取来源会话与消息。
+            extraction_mode: 来源（llm/rule/legacy/manual）。
+            metadata: 附加元数据（如 quote/自定义 key 标记）。
+            now: 可注入的写入时间（测试用）。
+        返回：
+            写入后的记忆字典。
+        """
+        category = str(category or "other").strip() or "other"
+        field_key = str(field_key or "").strip() or category
+        field_value = str(field_value or "").strip()
+        summary = str(summary or "").strip() or f"{field_key}：{field_value}"
+        confidence = max(0.0, min(1.0, float(confidence or 0.0)))
+        created_at = now or utc_now()
+        with Session(self.engine) as session:
+            existing = self._find_by_category_key(session, user_id, category, field_key)
+            if existing is not None:
+                merged = dict(existing.memory_metadata or {})
+                if metadata:
+                    merged.update({str(k): v for k, v in metadata.items()})
+                existing.category = category
+                existing.field_key = field_key
+                existing.field_value = field_value
+                existing.summary = summary
+                existing.content = summary
+                existing.confidence = confidence
+                existing.extraction_mode = str(extraction_mode)
+                if source_session_id is not None:
+                    existing.source_session_id = source_session_id
+                if source_message_id is not None:
+                    existing.source_message_id = source_message_id
+                existing.memory_metadata = merged
+                if status == "active" and existing.status != "active":
+                    existing.status = "active"
+                existing.version = int(existing.version or 1) + 1
+                existing.updated_at = created_at
+                session.commit()
+                return self._memory_dict(existing)
+            row = MemoryItem(
+                memory_id=f"memory-{uuid4().hex[:16]}",
+                user_id=str(user_id),
+                memory_type=category,
+                content=summary,
+                category=category,
+                field_key=field_key,
+                field_value=field_value,
+                summary=summary,
+                confidence=confidence,
+                sensitivity="normal",
+                status=str(status),
+                source_session_id=source_session_id,
+                source_message_id=source_message_id,
+                version=1,
+                extraction_mode=str(extraction_mode),
+                memory_metadata=dict(metadata or {}),
+                created_at=created_at,
+                updated_at=created_at,
+            )
+            session.add(row)
+            session.commit()
+            return self._memory_dict(row)
+
+    def soft_delete_user_memories(self, user_id: str) -> list[str]:
+        """软删除指定用户全部 active/candidate 画像（admin 记忆治理用）。
+
+        参数说明：
+            user_id: 目标用户编号。
+        返回：
+            被软删除的 memory_id 列表（调用方据此清理向量索引）。
+        """
+        now = utc_now()
+        with Session(self.engine) as session:
+            rows = session.scalars(
+                select(MemoryItem).where(
+                    MemoryItem.user_id == str(user_id),
+                    MemoryItem.status.in_(("active", "candidate")),
+                    MemoryItem.deleted_at.is_(None),
+                )
+            ).all()
+            deleted_ids = [row.memory_id for row in rows]
+            for row in rows:
+                row.status = "deleted"
+                row.deleted_at = now
+                row.updated_at = now
+            if deleted_ids:
+                session.commit()
+            return deleted_ids
+
+    # ---------- 画像提取游标（profile_extraction_cursors，幂等增量提取） ----------
+
+    def profile_cursor_get(self, session_id: str) -> dict[str, Any] | None:
+        """读取会话画像提取游标；无记录返回 None。
+
+        参数说明：
+            session_id: 会话编号。
+        返回：
+            游标字典（session_id/user_id/last_message_id/status/extracted_at/updated_at）。
+        """
+        with Session(self.engine) as session:
+            row = session.scalar(
+                select(ProfileExtractionCursor).where(
+                    ProfileExtractionCursor.session_id == str(session_id)
+                )
+            )
+            if row is None:
+                return None
+            return {
+                "session_id": row.session_id,
+                "user_id": row.user_id,
+                "last_message_id": int(row.last_message_id or 0),
+                "status": row.status,
+                "extracted_at": _iso(row.extracted_at),
+                "updated_at": _iso(row.updated_at),
+            }
+
+    def profile_cursor_update(
+        self,
+        session_id: str,
+        user_id: str,
+        *,
+        last_message_id: int | None = None,
+        status: str | None = None,
+        extracted_at: datetime | None = None,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """创建或更新会话画像提取游标（幂等；last_message_id 只前进不回退）。
+
+        参数说明：
+            session_id: 会话编号。
+            user_id: 会话所属用户编号。
+            last_message_id: 已提取到的最大消息编号；只前进不回退。
+            status: idle/running/ok/failed。
+            extracted_at: 最近成功提取时间。
+            now: 可注入的更新时间（测试用）。
+        返回：
+            更新后的游标字典。
+        """
+        updated_at = now or utc_now()
+        with Session(self.engine) as session:
+            row = session.scalar(
+                select(ProfileExtractionCursor).where(
+                    ProfileExtractionCursor.session_id == str(session_id)
+                )
+            )
+            if row is None:
+                row = ProfileExtractionCursor(
+                    session_id=str(session_id),
+                    user_id=str(user_id),
+                    last_message_id=max(0, int(last_message_id or 0)),
+                    status=str(status or "idle"),
+                    extracted_at=extracted_at,
+                    updated_at=updated_at,
+                )
+                session.add(row)
+            else:
+                if last_message_id is not None:
+                    row.last_message_id = max(
+                        int(row.last_message_id or 0), int(last_message_id)
+                    )
+                if status is not None:
+                    row.status = str(status)
+                if extracted_at is not None:
+                    row.extracted_at = extracted_at
+                row.updated_at = updated_at
+            session.commit()
+            return self.profile_cursor_get(session_id) or {}
+
+    def pending_extraction_sessions(self, limit: int = 50) -> list[dict[str, Any]]:
+        """返回「有新消息但尚未提取」的会话（后端兜底扫描用）。
+
+        判定：会话存在 message_id 大于游标 last_message_id 的消息；
+        无游标视为从 0 开始。按会话最近更新时间倒序取 limit 个。
+
+        参数说明：
+            limit: 单次扫描返回的会话数上限。
+        返回：
+            [{"session_id": ..., "user_id": ...}] 列表。
+        """
+        cursor_last = (
+            select(ProfileExtractionCursor.last_message_id)
+            .where(ProfileExtractionCursor.session_id == ChatSession.session_id)
+            .scalar_subquery()
+        )
+        has_new = exists(
+            select(Message.message_id).where(
+                Message.session_id == ChatSession.session_id,
+                Message.message_id > func.coalesce(cursor_last, 0),
+            )
+        )
+        with Session(self.engine) as session:
+            rows = session.execute(
+                select(ChatSession.session_id, ChatSession.user_id)
+                .where(has_new)
+                .order_by(ChatSession.updated_at.desc())
+                .limit(max(1, int(limit)))
+            ).all()
+            return [
+                {"session_id": str(session_id), "user_id": str(user_id)}
+                for session_id, user_id in rows
+            ]
+
+    def _find_by_category_key(
+        self,
+        session: Session,
+        user_id: str,
+        category: str,
+        field_key: str,
+    ) -> MemoryItem | None:
+        """读取归属于当前用户且当前生效（active/candidate 未删除）的结构化画像行。
+
+        参数说明：
+            session: 已打开的数据库会话。
+            user_id: 当前用户编号。
+            category: 画像类别。
+            field_key: 结构化键。
+        返回：
+            记忆行；不存在返回 None（边界在 SQL 层生效）。
+        """
+        return session.scalar(
+            select(MemoryItem).where(
+                MemoryItem.user_id == str(user_id),
+                MemoryItem.category == str(category),
+                MemoryItem.field_key == str(field_key),
+                MemoryItem.status.in_(("active", "candidate")),
+                MemoryItem.deleted_at.is_(None),
+            )
+        )
+
     def _memory(
+
         self,
         session: Session,
         user_id: str,
@@ -326,6 +629,11 @@ class MemoryRepository:
             "source_message_id": row.source_message_id,
             "version": int(row.version or 1),
             "metadata": dict(row.memory_metadata or {}),
+            "category": row.category,
+            "field_key": row.field_key,
+            "field_value": row.field_value,
+            "summary": row.summary,
+            "extraction_mode": row.extraction_mode,
             "expires_at": _iso(row.expires_at),
             "deleted_at": _iso(row.deleted_at),
             "created_at": _iso(row.created_at),

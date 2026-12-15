@@ -3,20 +3,21 @@
     <el-card>
       <template #header>
         <div class="card-head">
-          <span>长期记忆画像（user_profiles）</span>
+          <span>长期记忆画像（memory_items）</span>
           <span class="total-hint">共 {{ total }} 个用户画像</span>
         </div>
       </template>
 
       <el-table v-loading="loading" :data="items" stripe>
         <el-table-column prop="user_id" label="用户 ID" min-width="180" show-overflow-tooltip />
-        <el-table-column prop="display_name" label="显示名" width="140" />
-        <el-table-column label="偏好摘要" min-width="260" show-overflow-tooltip>
+        <el-table-column prop="username" label="用户名" width="130" show-overflow-tooltip />
+        <el-table-column label="偏好摘要" min-width="280" show-overflow-tooltip>
           <template #default="{ row }">
             {{ formatPreferences(row.preferences) }}
           </template>
         </el-table-column>
-        <el-table-column prop="profile_version" label="画像版本" width="100" />
+        <el-table-column prop="profile_version" label="画像版本" width="90" />
+        <el-table-column prop="memory_count" label="记忆条数" width="90" />
         <el-table-column prop="updated_at" label="更新时间" width="190" />
         <el-table-column label="操作" width="120" fixed="right">
           <template #default="{ row }">

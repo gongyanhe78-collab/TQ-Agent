@@ -51,6 +51,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """进程启动时构造服务容器，关闭时释放进程级资源。"""
         container = build_container(resolved)
         app.state.container = container
+        # 长期画像提取：启动后端兜底扫描循环（幂等；事件循环内运行）。
+        extract_tasks_for = getattr(container, "profile_extract_tasks_for", None)
+        if extract_tasks_for is not None:
+            extract_service = extract_tasks_for()
+            if extract_service is not None:
+                try:
+                    extract_service.start_sweep()
+                except Exception:  # noqa: BLE001 - 启动失败不影响主进程
+                    pass
         yield
         # P5：取消尚未完成的会话反馈归一化后台任务。
         tasks_for = getattr(container, "feedback_tasks_for", None)
@@ -59,6 +68,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if service is not None:
                 try:
                     service.close()
+                except Exception:  # noqa: BLE001 - 关闭失败不影响进程退出
+                    pass
+        # 长期画像提取：取消后台任务与扫描循环，释放提取线程池。
+        extract_tasks_for = getattr(container, "profile_extract_tasks_for", None)
+        if extract_tasks_for is not None:
+            extract_service = extract_tasks_for()
+            if extract_service is not None:
+                try:
+                    extract_service.close()
                 except Exception:  # noqa: BLE001 - 关闭失败不影响进程退出
                     pass
 

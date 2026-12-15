@@ -42,10 +42,10 @@ class _FakeMemoryService:
         return candidates
 
 
-def _supervisor(memory_factory=None) -> SupervisorAgent:
+def _supervisor(memory_factory=None, settings: Settings | None = None) -> SupervisorAgent:
     """构造带假依赖的 Supervisor（不发起任何网络调用）。"""
     return SupervisorAgent(
-        Settings.from_env(),
+        settings or Settings.from_env(),
         MagicMock(),
         MagicMock(),
         MagicMock(),
@@ -59,8 +59,8 @@ def _supervisor(memory_factory=None) -> SupervisorAgent:
 class TestMemoryIntegration(unittest.TestCase):
     """answer() 与长期记忆的交互。"""
 
-    def test_answer_injects_profile_and_ingests_candidates(self) -> None:
-        """回答前读取画像并注入记忆包；回答后从用户消息提取候选落库。"""
+    def test_answer_injects_profile_and_skips_legacy_when_extract_enabled(self) -> None:
+        """结构化提取启用时：回答前注入画像，但不再同步执行 legacy 规则提取。"""
         fake = _FakeMemoryService()
         supervisor = _supervisor(memory_factory=lambda uid: fake)
         response = {"answer": "回答", "route": "fast", "cases": []}
@@ -70,19 +70,30 @@ class TestMemoryIntegration(unittest.TestCase):
                 session_id="s-1",
                 user_id="u-1",
             )
-        # 画像读取
+        # 画像读取与注入
         self.assertIn(("context_text_for_user", "u-1"), fake.calls)
-        # 记忆包带画像文本
         kwargs = impl.call_args.kwargs
         self.assertEqual(kwargs["memory_packet"]["profile_text"], fake.profile_text)
-        # 候选提取与落库
+        # legacy 规则提取让位给异步 LLM 结构化提取（防重复画像行）。
+        extract_calls = [c for c in fake.calls if c[0] == "extract_candidates"]
+        self.assertEqual(extract_calls, [])
+        self.assertFalse(any(c[0] == "ingest_candidates" for c in fake.calls))
+        self.assertEqual(result["session_id"], "s-1")
+
+    def test_answer_legacy_extraction_when_extract_disabled(self) -> None:
+        """结构化提取关闭时：legacy 规则提取保持原行为（候选落库）。"""
+        from dataclasses import replace
+
+        settings = replace(Settings.from_env(), memory_extract_enabled=False)
+        fake = _FakeMemoryService()
+        supervisor = _supervisor(memory_factory=lambda uid: fake, settings=settings)
+        with patch.object(supervisor, "_answer_impl", return_value={"answer": "回答"}):
+            supervisor.answer("以后重点关注暴雨", session_id="s-1", user_id="u-1")
         extract_calls = [c for c in fake.calls if c[0] == "extract_candidates"]
         self.assertEqual(len(extract_calls), 1)
         self.assertEqual(extract_calls[0][1], "u-1")
-        self.assertEqual(extract_calls[0][2], "s-1")
         self.assertEqual(extract_calls[0][3][0]["content"], "以后重点关注暴雨")
         self.assertIn(("ingest_candidates", "u-1", fake.candidates), fake.calls)
-        self.assertEqual(result["session_id"], "s-1")
 
     def test_answer_tolerates_memory_failure(self) -> None:
         """长期记忆服务抛异常时回答不被阻塞。"""

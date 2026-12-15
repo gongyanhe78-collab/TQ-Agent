@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Any
+
+LOGGER = logging.getLogger("uvicorn.error")
 
 from app.core.config import Settings
 from app.services.model_client.chat import DashScopeChatClient
@@ -55,6 +58,7 @@ class ServiceContainer:
     memory_service_for: Any | None = None
     conversation_memory_for: Any | None = None
     feedback_tasks_for: Any | None = None
+    profile_extract_tasks_for: Any | None = None
     audit_repository: Any | None = None
     user_admin_repository: Any | None = None
     rate_limiter: Any | None = None
@@ -103,6 +107,18 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
         enabled=resolved.prompt_registry_enabled,
         default_version=resolved.prompt_default_version,
     )
+    # 长期画像提取提示词模板（阶段7 可管理/版本化；幂等只写缺失，失败不阻塞启动）。
+    try:
+        from app.services.profile_extractor import DEFAULT_PROFILE_EXTRACT_PROMPT
+        prompt_registry.repository.seed_if_missing(
+            [{
+                "name": "profile.extract",
+                "content": DEFAULT_PROFILE_EXTRACT_PROMPT,
+                "params": {"messages": "会话消息文本", "has_profile": "是否含画像信号"},
+            }]
+        )
+    except Exception as exc:  # noqa: BLE001 - 模板种子失败不影响启动
+        LOGGER.warning("[画像提取] profile.extract 模板种子失败: %s", exc)
 
     # Deep Agents 生产级 harness（plan + 子 Agent 委派 + 状态机图）。
     # 构建图本身不发起网络调用，仅在运行时问答用到；配置了模型才创建。
@@ -182,6 +198,28 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
             embedding_client=embedding,
             profile_ttl_seconds=resolved.memory_profile_ttl_seconds,
         )
+
+    # ---- 长期画像 LLM 结构化提取：切会话/空闲定时/兜底扫描触发（异步，不阻塞主链路）。 ----
+    profile_extract_tasks_for = None
+    if resolved.dashscope_api_key:
+        from app.services.profile_extract_tasks import ProfileExtractionTaskService
+        from app.services.profile_extractor import ProfileExtractor
+        profile_extractor = ProfileExtractor(
+            chat,
+            prompt_registry=prompt_registry,
+            settings=resolved,
+        )
+        profile_extract_tasks = ProfileExtractionTaskService(
+            repository=MemoryRepository(engine),
+            extractor=profile_extractor,
+            session_store_for=session_store_for,
+            memory_service_for=memory_service_for,
+            settings=resolved,
+        )
+
+        def profile_extract_tasks_for(uid: str | None = None) -> ProfileExtractionTaskService:
+            """返回进程级画像提取任务服务单例（可空 uid，语义与反馈任务一致）。"""
+            return profile_extract_tasks
 
     # ---- P3 短期记忆：按 user_id 构造会话内记忆管理器（Redis 热 + PG 权威）。 ----
     def conversation_memory_for(user_id: str) -> ConversationMemoryManager:
@@ -293,6 +331,7 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
         memory_service_for=memory_service_for,
         conversation_memory_for=conversation_memory_for,
         feedback_tasks_for=feedback_tasks_for,
+        profile_extract_tasks_for=profile_extract_tasks_for,
         audit_repository=audit_repository,
         user_admin_repository=user_admin_repository,
         rate_limiter=rate_limiter,

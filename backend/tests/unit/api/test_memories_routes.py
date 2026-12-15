@@ -22,6 +22,7 @@ from app.api.routes.memories import router as memories_router
 from app.core.config import Settings
 from app.db.base import Base
 from app.db.repositories import AuthRepository
+from app.db.session_repository import SqlAlchemySessionStore
 from app.repositories.memory_repository import MemoryRepository
 from app.security.tokens import AccessTokenService
 from app.services.auth_service import AuthService
@@ -57,11 +58,13 @@ def _build_app() -> TestClient:
         redis_client=RedisClient("redis://fake", client=fake_redis),
         embedding_client=None,
     )
+    store_for = lambda uid: SqlAlchemySessionStore(engine, str(uid))
     services = SimpleNamespace(
         settings=settings,
         auth_service=auth_service,
-        session_store_for=lambda uid: None,
+        session_store_for=store_for,
         memory_service_for=memory_service_for,
+        profile_extract_tasks_for=_FakeExtractTasks.for_self,
     )
     app = FastAPI()
     app.include_router(auth_router)
@@ -85,6 +88,24 @@ def _auth_headers(client: TestClient, username: str) -> dict:
         json={"username": username, "password": "Passw0rd!123"},
     ).json()
     return {"Authorization": f"Bearer {login['access_token']}"}
+
+class _FakeExtractTasks:
+    """记录调度调用的假画像提取任务服务（进程级单例实例）。"""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+
+    @classmethod
+    def for_self(cls, uid: str | None = None) -> "_FakeExtractTasks":
+        """返回共享单例实例（记录跨测试的调用）。"""
+        if not hasattr(cls, "_singleton"):
+            cls._singleton = cls()
+        return cls._singleton
+
+    def schedule(self, user_id: str, session_id: str) -> dict:
+        """记录调度并返回 scheduled。"""
+        self.calls.append((str(user_id), str(session_id)))
+        return {"ok": True, "status": "scheduled"}
 
 
 class TestMemoriesRoutes(unittest.TestCase):
@@ -190,6 +211,58 @@ class TestMemoriesRoutes(unittest.TestCase):
             headers=self.alice_headers,
         )
         self.assertEqual(response.status_code, 404)
+
+
+
+class TestExtractSessionRoute(unittest.TestCase):
+    """POST /api/memories/extract-session：调度/权限/会话校验。"""
+
+    def setUp(self) -> None:
+        """清空调度记录。"""
+        _FakeExtractTasks.for_self().calls = []
+
+    def test_extract_session_schedules(self) -> None:
+        """当前用户会话可调度提取。"""
+        client = _build_app()
+        _register(client, "carol")
+        headers = _auth_headers(client, "carol")
+        user_id = str(AuthRepository(_TEST_ENGINE["engine"]).get_user_by_username("carol")["user_id"])
+        store = SqlAlchemySessionStore(_TEST_ENGINE["engine"], user_id)
+        session = store.create_session(title="画像会话")
+        response = client.post(
+            "/api/memories/extract-session",
+            json={"session_id": session["session_id"]},
+            headers=headers,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["ok"])
+        self.assertEqual(response.json()["status"], "scheduled")
+        self.assertIn((user_id, session["session_id"]), _FakeExtractTasks.for_self().calls)
+
+    def test_extract_session_404_for_other_user(self) -> None:
+        """其他用户的会话返回 404。"""
+        client = _build_app()
+        _register(client, "dave")
+        _register(client, "erin")
+        dave_headers = _auth_headers(client, "dave")
+        dave_id = str(AuthRepository(_TEST_ENGINE["engine"]).get_user_by_username("dave")["user_id"])
+        store = SqlAlchemySessionStore(_TEST_ENGINE["engine"], dave_id)
+        session = store.create_session(title="dave 会话")
+        erin_headers = _auth_headers(client, "erin")
+        response = client.post(
+            "/api/memories/extract-session",
+            json={"session_id": session["session_id"]},
+            headers=erin_headers,
+        )
+        self.assertEqual(response.status_code, 404)
+
+    def test_extract_session_requires_auth(self) -> None:
+        """未登录返回 401。"""
+        client = _build_app()
+        response = client.post(
+            "/api/memories/extract-session", json={"session_id": "s-any"}
+        )
+        self.assertEqual(response.status_code, 401)
 
 
 if __name__ == "__main__":

@@ -79,6 +79,16 @@ class Settings:
             （LangChain callback 自动展开 Deep Agents 图内部 span）。
         prometheus_url/alertmanager_url: 管理员总览指标摘要使用的监控服务地址（容器内网）。
         dynamic_config_enabled: 动态配置/灰度发布总开关（阶段8，默认关，灰度上线后开）。
+        memory_extract_enabled: 长期画像 LLM 结构化提取总开关（默认开）。
+        memory_extract_model: 提取专用模型，空=复用 dashscope_chat_model。
+        memory_extract_timeout_seconds: 提取模型调用超时（秒）。
+        memory_extract_min_confidence: 置信度阈值，低于阈值转 candidate/丢弃。
+        memory_extract_default_status: 提取成功默认状态（active/candidate）。
+        memory_extract_low_confidence: 低置信度策略（keep=写 candidate/discard=丢弃）。
+        memory_extract_idle_seconds: 前端空闲定时触发延迟（秒）。
+        memory_extract_sweep_interval_seconds: 后端兜底扫描间隔（秒）。
+        memory_extract_batch_limit: 单次兜底扫描的会话数上限。
+        memory_extract_fallback_rule: 提取失败时是否回退规则提取（默认关）。
     """
 
     project_root: Path
@@ -153,6 +163,16 @@ class Settings:
     memory_reserve_ratio: float
     memory_recent_turn_limit: int
     memory_profile_ttl_seconds: int
+    memory_extract_enabled: bool
+    memory_extract_model: str
+    memory_extract_timeout_seconds: int
+    memory_extract_min_confidence: float
+    memory_extract_default_status: str
+    memory_extract_low_confidence: str
+    memory_extract_idle_seconds: int
+    memory_extract_sweep_interval_seconds: int
+    memory_extract_batch_limit: int
+    memory_extract_fallback_rule: bool
     audit_log_enabled: bool
     audit_log_retention_days: int
     rate_limit_per_minute: int
@@ -306,6 +326,16 @@ class Settings:
             memory_reserve_ratio=_env_float("MEMORY_RESERVE_RATIO", 0.30),
             memory_recent_turn_limit=_env_int("MEMORY_RECENT_TURN_LIMIT", 6),
             memory_profile_ttl_seconds=_env_int("MEMORY_PROFILE_TTL_SECONDS", 1800),
+            memory_extract_enabled=_env_bool("MEMORY_EXTRACT_ENABLED", True),
+            memory_extract_model=_env_value("MEMORY_EXTRACT_MODEL", ""),
+            memory_extract_timeout_seconds=_env_int("MEMORY_EXTRACT_TIMEOUT_SECONDS", 30),
+            memory_extract_min_confidence=_env_float("MEMORY_EXTRACT_MIN_CONFIDENCE", 0.6),
+            memory_extract_default_status=_env_value("MEMORY_EXTRACT_DEFAULT_STATUS", "active"),
+            memory_extract_low_confidence=_env_value("MEMORY_EXTRACT_LOW_CONFIDENCE", "keep"),
+            memory_extract_idle_seconds=_env_int("MEMORY_EXTRACT_IDLE_SECONDS", 120),
+            memory_extract_sweep_interval_seconds=_env_int("MEMORY_EXTRACT_SWEEP_INTERVAL_SECONDS", 300),
+            memory_extract_batch_limit=_env_int("MEMORY_EXTRACT_BATCH_LIMIT", 50),
+            memory_extract_fallback_rule=_env_bool("MEMORY_EXTRACT_FALLBACK_RULE", False),
             audit_log_enabled=_env_bool("AUDIT_LOG_ENABLED", True),
             audit_log_retention_days=_env_int("AUDIT_LOG_RETENTION_DAYS", 180),
             rate_limit_per_minute=_env_int("RATE_LIMIT_PER_MINUTE", 30),

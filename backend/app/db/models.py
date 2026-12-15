@@ -160,6 +160,7 @@ class MemoryItem(Base):
     __tablename__ = "memory_items"
     __table_args__ = (
         Index("idx_memory_items_user_status", "user_id", "status"),
+        Index("idx_memory_items_user_key", "user_id", "category", "field_key"),
     )
 
     memory_id: Mapped[str] = mapped_column(String(64), primary_key=True)
@@ -170,6 +171,17 @@ class MemoryItem(Base):
     )
     memory_type: Mapped[str] = mapped_column(String(32))
     content: Mapped[str] = mapped_column(Text)
+    # 结构化画像字段（阶段：长期记忆画像结构化提取与存储合并）：
+    # category 画像类别（preference/region/disaster/habit/style/identity/other）；
+    # field_key 结构化键（关注灾种/关注区域/分析习惯/回复格式/汇报风格/单位/身份/其他）；
+    # field_value 结构化值；summary 一句话可读摘要（Milvus 与弹窗展示用）；
+    # extraction_mode 来源（llm/rule/legacy/manual）。
+    category: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    field_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    field_value: Mapped[str | None] = mapped_column(Text, nullable=True)
+    summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    extraction_mode: Mapped[str | None] = mapped_column(String(16), nullable=True)
+
     confidence: Mapped[float] = mapped_column(Float, default=0.0)
     sensitivity: Mapped[str] = mapped_column(String(16), default="normal")
     status: Mapped[str] = mapped_column(String(16), default="candidate")
@@ -180,6 +192,36 @@ class MemoryItem(Base):
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+
+class ProfileExtractionCursor(Base):
+    """长期画像提取游标：按会话记录已提取到的最大消息编号（幂等关键）。
+
+    参数说明：
+        session_id: 会话编号（主键）。
+        user_id: 会话所属用户编号（画像写入归属）。
+        last_message_id: 该会话已提取到的最大 message_id（增量提取游标）。
+        status: idle / running / ok / failed（防重入与失败重试标识）。
+        extracted_at: 最近一次成功提取时间。
+        updated_at: 游标更新时间。
+    """
+
+    __tablename__ = "profile_extraction_cursors"
+    __table_args__ = (
+        Index("ix_profile_cursors_user", "user_id"),
+    )
+
+    session_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("users.user_id", ondelete="CASCADE"),
+        index=True,
+    )
+    last_message_id: Mapped[int] = mapped_column(Integer, default=0)
+    status: Mapped[str] = mapped_column(String(16), default="idle")
+    extracted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 

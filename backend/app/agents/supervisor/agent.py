@@ -858,12 +858,19 @@ class SupervisorAgent:
     ) -> None:
         """从用户消息提取长期记忆候选并落 PG（Redis 画像缓存联动失效）。
 
+        LLM 结构化提取启用后，本方法作为 legacy 兼容路径不再同步执行：
+        画像改由切会话/空闲定时/兜底扫描时异步调用大模型提取（避免在
+        弹窗同时出现"一句话 legacy 候选"与"结构化画像行"两套重复数据）。
+
         参数说明：
             session_id: 会话编号（为空时跳过）。
             user_id: 当前用户编号。
             question: 用户问题文本。
         """
         if not session_id:
+            return
+        # 结构化提取启用时，legacy 规则提取让位给异步 LLM 提取（防重复画像行）。
+        if bool(getattr(self.settings, "memory_extract_enabled", True)):
             return
         service = self.memory_service(str(user_id))
         candidates = service.extract_candidates(

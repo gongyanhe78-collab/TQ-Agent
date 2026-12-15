@@ -161,6 +161,13 @@ export const flushSession = async (sessionId) =>
 // ---------- 长期记忆接口（P4） ----------
 export const listMemories = async () => authFetch("/memories");
 
+// 调度当前会话的长期画像 LLM 结构化提取（打开记忆管理 / 空闲定时调用，异步不阻塞）。
+export const extractSession = async (sessionId) =>
+  authFetch("/memories/extract-session", {
+    method: "POST",
+    body: { session_id: sessionId },
+  });
+
 export const updateMemory = async (memoryId, payload) =>
   authFetch(`/memories/${memoryId}`, { method: "PATCH", body: payload });
 

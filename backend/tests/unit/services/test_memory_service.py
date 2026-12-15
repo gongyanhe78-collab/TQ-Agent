@@ -314,5 +314,99 @@ class TestProfileCache(MemoryServiceTestCase):
         self.assertIn("重点关注大风", text)
 
 
+
+class TestStructuredProfileWrite(MemoryServiceTestCase):
+    """LLM 结构化画像写入（合并去重 + 状态/置信度策略）。"""
+
+    def test_upsert_profile_extractions_creates_active(self) -> None:
+        """置信度达标 → active 结构化行 + 向量索引 + 缓存失效。"""
+        results = self.service.upsert_profile_extractions(
+            self.user_id,
+            [
+                {
+                    "category": "disaster",
+                    "key": "关注灾种",
+                    "value": "暴雨、冰雹",
+                    "confidence": 0.92,
+                    "summary": "用户希望重点关注暴雨、冰雹",
+                    "quote": "以后重点关注暴雨和冰雹",
+                    "custom_key": False,
+                }
+            ],
+            source_session_id="s-1",
+            source_message_id=9,
+            default_status="active",
+            min_confidence=0.6,
+            low_confidence="keep",
+        )
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["status"], "active")
+        self.assertEqual(results[0]["field_key"], "关注灾种")
+        self.assertEqual(len(self.vector.upserted), 1)
+        self.assertEqual(self.vector.upserted[0]["summary"], "用户希望重点关注暴雨、冰雹")
+        # 画像文本渲染结构化 key：value
+        text = self.service.context_text_for_user(self.user_id)
+        self.assertIn("关注灾种：暴雨、冰雹", text)
+
+    def test_low_confidence_keep_or_discard(self) -> None:
+        """低置信度：keep=写 candidate；discard=不写。"""
+        low = [{
+            "category": "preference",
+            "key": "回复格式",
+            "value": "用表格",
+            "confidence": 0.3,
+            "summary": "",
+            "quote": "",
+            "custom_key": False,
+        }]
+        kept = self.service.upsert_profile_extractions(
+            self.user_id, low,
+            default_status="active", min_confidence=0.6, low_confidence="keep",
+        )
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(kept[0]["status"], "candidate")
+        discarded = self.service.upsert_profile_extractions(
+            self.user_id, low,
+            default_status="active", min_confidence=0.6, low_confidence="discard",
+        )
+        self.assertEqual(discarded, [])
+
+    def test_upsert_profile_extractions_same_key_overwrites(self) -> None:
+        """同一 (category, key) 两次提取 → 覆盖升级 version+1，不堆积。"""
+        first = self.service.upsert_profile_extractions(
+            self.user_id,
+            [{"category": "region", "key": "关注区域", "value": "晋北", "confidence": 0.8,
+              "summary": "关注晋北", "quote": "", "custom_key": False}],
+        )
+        second = self.service.upsert_profile_extractions(
+            self.user_id,
+            [{"category": "region", "key": "关注区域", "value": "晋北、晋南", "confidence": 0.9,
+              "summary": "关注晋北晋南", "quote": "", "custom_key": False}],
+        )
+        self.assertEqual(second[0]["memory_id"], first[0]["memory_id"])
+        self.assertEqual(second[0]["version"], first[0]["version"] + 1)
+        all_rows = self.repo.list_active(self.user_id, limit=50)
+        self.assertEqual(len(all_rows), 1)
+
+    def test_delete_all_for_user(self) -> None:
+        """批量清空：软删全部 + 联动向量删除与缓存失效。"""
+        self.service.upsert_profile_extractions(
+            self.user_id,
+            [{"category": "disaster", "key": "关注灾种", "value": "暴雨", "confidence": 0.9,
+              "summary": "关注暴雨", "quote": "", "custom_key": False}],
+        )
+        self.service.context_text_for_user(self.user_id)  # 回填缓存
+        cache_key = f"risk:user:{self.user_id}:profile"
+        self.assertIn(cache_key, self.fake_redis.data)
+        result = self.service.delete_all_for_user(self.user_id)
+        self.assertEqual(result["status"], "deleted")
+        self.assertEqual(result["deleted"], 1)
+        self.assertNotIn(cache_key, self.fake_redis.data)
+        self.assertEqual(len(self.vector.deleted), 1)
+        self.assertEqual(len(self.vector.deleted[0][1]), 1)
+        not_found = self.service.delete_all_for_user(self.user_id)
+        self.assertEqual(not_found["status"], "not_found")
+
+
 if __name__ == "__main__":
     unittest.main()
