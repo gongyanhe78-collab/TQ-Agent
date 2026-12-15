@@ -217,6 +217,29 @@ def child_trace_scope(
                 _obs_ctx_var.set(prev)
 
 
+def attach_request_config(obs: Any) -> None:
+    """把当前请求的灰度配置元数据（model_variant / config_version）合并进 observation。
+
+    参数说明：
+        obs: observation 对象（可为 None；未启用时静默忽略）。
+    """
+    if obs is None:
+        return
+    from app.core.config_ctx import current_model_resolution
+    resolution = current_model_resolution()
+    if not resolution:
+        return
+    metadata = dict(getattr(obs, "metadata", None) or {})
+    changed = False
+    if resolution.get("variant"):
+        metadata["model_variant"] = resolution["variant"]
+        changed = True
+    if resolution.get("config_version") is not None:
+        metadata["config_version"] = resolution["config_version"]
+        changed = True
+    if changed:
+        update_observation(obs, metadata=metadata)
+
 def update_observation(obs: Any, **kwargs: Any) -> None:
     """安全更新 observation 输出/元数据；obs 为空或异常时静默忽略。
 

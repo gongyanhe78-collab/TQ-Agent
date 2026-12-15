@@ -61,6 +61,7 @@ class ServiceContainer:
     circuit_breaker: Any | None = None
     content_safety: Any | None = None
     prompt_registry: Any | None = None
+    config_service: Any | None = None
 
 
 def build_container(settings: Settings | None = None) -> ServiceContainer:
@@ -104,6 +105,15 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
 
     # Deep Agents 生产级 harness（plan + 子 Agent 委派 + 状态机图）。
     # 构建图本身不发起网络调用，仅在运行时问答用到；配置了模型才创建。
+    # 阶段8：动态配置/灰度发布（ConfigService 依赖 engine；关闭总开关时也创建，供 admin 管理）。
+    from app.db.config_repository import ConfigRepository
+    from app.services.config_service import ConfigService
+    config_service = ConfigService(
+        ConfigRepository(engine),
+        settings=resolved,
+        enabled=resolved.dynamic_config_enabled,
+    )
+
     deep_agent = None
     if resolved.dashscope_api_key:
         from app.agents.harness import build_production_agent
@@ -245,6 +255,7 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
     )
     return ServiceContainer(
         settings=resolved,
+        config_service=config_service,
         chat=chat,
         retrieval=retrieval,
         qa=qa,

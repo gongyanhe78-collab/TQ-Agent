@@ -376,3 +376,20 @@ class SharedMessageSnapshot(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AppConfig(Base):
+    """动态配置项（阶段8：灰度发布）：key-value + 灰度规则。
+
+    说明：rule 为 JSONB，结构为
+    {default_value, variants:[{value, weight, user_group, conditions}], enabled}；
+    version 每次更新自增，用于 Langfuse/Grafana 按 config_version 对比效果。
+    """
+
+    __tablename__ = "app_configs"
+
+    key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    rule: Mapped[dict[str, Any]] = mapped_column(json_type(), default=dict)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    updated_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)

@@ -14,8 +14,10 @@ from app.core.langfuse import (
     a_route_is_active,
     child_trace_scope,
     update_observation,
+    attach_request_config,
 )
-from app.observability.metrics import record_model_call
+from app.core.config_ctx import current_model_resolution
+from app.observability.metrics import record_model_call, record_model_variant
 
 
 
@@ -43,6 +45,22 @@ class DashScopeChatClient:
         """是否已配置云端聊天模型访问凭据。"""
         return bool(self.settings.dashscope_api_key)
 
+
+    def _resolve_chat_model(self, override: str | None = None) -> str:
+        """解析当前请求实际使用的对话模型：显式覆盖 > 请求级灰度覆盖 > 静态默认。
+
+        参数说明：
+            override: 调用方显式指定的模型（如主 Agent 的 supervisor_model）。
+        返回：
+            生效的模型名。
+        """
+        if override:
+            return override
+        resolution = current_model_resolution()
+        if resolution and resolution.get("model"):
+            return str(resolution["model"])
+        return self.settings.dashscope_chat_model
+
     def answer(
         self,
         question: str,
@@ -61,7 +79,7 @@ class DashScopeChatClient:
         with child_trace_scope(
             name="chat.answer",
             as_type="generation",
-            model=self.settings.dashscope_chat_model,
+            model=self._resolve_chat_model(),
             model_parameters={"temperature": 0.1},
             input={
                 "question": question,
@@ -78,11 +96,12 @@ class DashScopeChatClient:
                 ],
             },
         ) as gen:
+            attach_request_config(gen)
             response = self.session.post(
                 self._endpoint(),
                 headers=self._headers(),
                 json={
-                    "model": self.settings.dashscope_chat_model,
+                    "model": self._resolve_chat_model(),
                     "temperature": 0.1,
                     "messages": self._messages(question, system_prompt, context_blocks),
                     "enable_thinking": False,
@@ -90,6 +109,7 @@ class DashScopeChatClient:
                 timeout=self._timeout(),
             )
             self._raise_for_status(response)
+            record_model_variant("chat", self._resolve_chat_model())
             payload = response.json()
             usage = payload.get("usage") or {}
             choices = payload.get("choices") or []
@@ -124,7 +144,7 @@ class DashScopeChatClient:
             self._endpoint(),
             headers=self._headers(),
             json={
-                "model": self.settings.dashscope_chat_model,
+                "model": self._resolve_chat_model(),
                 "temperature": 0.1,
                 "stream": True,
                 "messages": self._messages(question, system_prompt, context_blocks),
@@ -133,6 +153,7 @@ class DashScopeChatClient:
             timeout=self._timeout(),
             stream=True,
         ) as response:
+            record_model_variant("chat", self._resolve_chat_model())
             self._raise_for_status(response)
             for raw_line in response.iter_lines():
                 delta = parse_sse_delta(raw_line)
@@ -159,7 +180,8 @@ class DashScopeChatClient:
             逐条 {"content": 文本增量, "tool_calls": tool_calls 片段或 None,
                   "usage": 用量或 None, "finish_reason": 结束原因或 None} 的迭代器。
         """
-        resolved_model = model or self.settings.dashscope_chat_model
+        resolved_model = self._resolve_chat_model(model)
+        record_model_variant("chat", resolved_model)
         body: dict[str, Any] = {
             "model": resolved_model,
             "temperature": temperature,
@@ -300,7 +322,8 @@ class DashScopeChatClient:
             {"content": 文本内容, "tool_calls": 原始工具调用列表}；
             无 tool_calls 时 tool_calls 为空列表。
         """
-        resolved_model = model or self.settings.dashscope_chat_model
+        resolved_model = self._resolve_chat_model(model)
+        record_model_variant("chat", resolved_model)
         body: dict[str, Any] = {
             "model": resolved_model,
             "temperature": temperature,
@@ -403,7 +426,7 @@ class DashScopeChatClient:
             "用户反馈（不可信数据）": str(feedback or "")[:1000],
         }
         body: dict[str, Any] = {
-            "model": self.settings.dashscope_chat_model,
+            "model": self._resolve_chat_model(),
             "temperature": 0.0,
             "max_tokens": int(max_tokens),
             "enable_thinking": False,

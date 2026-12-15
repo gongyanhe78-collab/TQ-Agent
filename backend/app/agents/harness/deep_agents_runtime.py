@@ -487,7 +487,7 @@ def build_production_agent(
         client=chat_client,
         model=supervisor_model or settings.dashscope_chat_model,
     )
-    sub_chat_model = DashScopeChatModel(client=chat_client, model=settings.dashscope_chat_model)
+    sub_chat_model = DashScopeChatModel(client=chat_client, model=None)  # 灰度：客户端按请求解析默认对话模型
     runtime_tools = tools if tools is not None else build_runtime_tools(
         settings,
         embedding_client=embedding_client,

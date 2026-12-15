@@ -44,6 +44,14 @@ async def answer_query(payload: QueryRequest, request: Request, user: CurrentUse
         user_id=str(user["user_id"]),
         session_id=str(payload.session_id or ""),
     )
+    # 阶段8：按灰度规则解析当前请求的对话模型，写入请求上下文（模型客户端读取）。
+    config_service = getattr(container, "config_service", None)
+    if config_service is not None:
+        config_service.apply_request_models(
+            str(user["user_id"]),
+            role=str(user.get("role") or ""),
+        )
+
     filters = payload.filters.to_domain() if payload.filters else None
     request_id = getattr(request.state, "request_id", "") or ""
     # 阶段5：限流 + 成本配额预检 + 熔断（在 current_user 校验之后、调模型之前）。
@@ -92,6 +100,14 @@ async def stream_query(
         user_id=str(user["user_id"]),
         session_id=str(payload.session_id or ""),
     )
+    # 阶段8：按灰度规则解析当前请求的对话模型，写入请求上下文（模型客户端读取）。
+    config_service = getattr(container, "config_service", None)
+    if config_service is not None:
+        config_service.apply_request_models(
+            str(user["user_id"]),
+            role=str(user.get("role") or ""),
+        )
+
     filters = payload.filters.to_domain() if payload.filters else None
     request_id = getattr(request.state, "request_id", "") or ""
     # 阶段5：限流 + 成本配额预检 + 熔断（在 current_user 校验之后、开始流式之前）。

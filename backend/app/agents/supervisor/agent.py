@@ -45,6 +45,7 @@ from app.core.langfuse import (
     current_request_id,
     flush_langfuse,
     root_trace_scope,
+    attach_request_config,
     set_request_id,
     set_trace_tags,
     update_observation,
@@ -418,6 +419,7 @@ class SupervisorAgent:
             },
             metadata={"entry": "api.query"},
         ) as root:
+            attach_request_config(root)
             try:
                 response = self._answer_impl(
                     question, filters, top_k, on_event=on_event, on_delta=record_delta,

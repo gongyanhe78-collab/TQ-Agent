@@ -13,6 +13,7 @@ _REQUESTS: Counter[tuple[str, str, str]] = Counter()
 _DURATIONS: dict[str, dict[str, Any]] = {}
 _ROUTES: Counter[str] = Counter()
 _MODEL_CALLS: Counter[str] = Counter()
+_MODEL_VARIANTS: Counter[tuple[str, str]] = Counter()
 _MODEL_TOKENS: Counter[tuple[str, str]] = Counter()
 _FALLBACKS: Counter[tuple[str, str]] = Counter()
 _BUDGET_TERMINATIONS: Counter[str] = Counter()
@@ -31,6 +32,7 @@ def reset_metrics() -> None:
         _DURATIONS.clear()
         _ROUTES.clear()
         _MODEL_CALLS.clear()
+        _MODEL_VARIANTS.clear()
         _MODEL_TOKENS.clear()
         _FALLBACKS.clear()
         _BUDGET_TERMINATIONS.clear()
@@ -89,6 +91,14 @@ def record_model_call(
         if output_tokens:
             _MODEL_TOKENS[(kind_label, "output")] += max(0, int(output_tokens))
 
+
+
+def record_model_variant(kind: str, model: str) -> None:
+    """记录一次按模型名/变体划分的调用数（供 Grafana 按 model_variant 过滤对比）。"""
+    kind_label = _normalize_model_kind(kind)
+    model_label = _safe_label(model) or "unknown"
+    with _LOCK:
+        _MODEL_VARIANTS[(kind_label, model_label)] += 1
 
 def record_fallback(kind: str, reason: str = "other") -> None:
     """记录一次降级或回退。"""
@@ -154,6 +164,12 @@ def render_metrics() -> str:
             "模型调用总数",
             ("kind",),
             _MODEL_CALLS,
+        ))
+        lines.extend(_render_counter(
+            "app_model_variant_calls_total",
+            "按模型/变体划分的调用总数（灰度对比）",
+            ("kind", "model"),
+            _MODEL_VARIANTS,
         ))
         lines.extend(_render_counter(
             "app_model_tokens_total",
