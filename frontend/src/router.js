@@ -1,7 +1,6 @@
-// 前端路由：/ 聊天问答，/dashboard 综合分析主页，/admin 管理员后台（角色守卫）。
+// 前端路由：/ 聊天问答，/admin 管理员后台（角色守卫）。
 import { createRouter, createWebHashHistory } from "vue-router";
 import ChatView from "./views/ChatView.vue";
-import DashboardView from "./views/DashboardView.vue";
 import AdminLayout from "./views/admin/AdminLayout.vue";
 import AdminOverview from "./views/admin/AdminOverview.vue";
 import AdminUsers from "./views/admin/AdminUsers.vue";
@@ -17,7 +16,6 @@ const router = createRouter({
   history: createWebHashHistory(),
   routes: [
     { path: "/", name: "chat", component: ChatView },
-    { path: "/dashboard", name: "dashboard", component: DashboardView },
     {
       path: "/admin",
       name: "admin",

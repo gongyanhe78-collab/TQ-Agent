@@ -12,7 +12,6 @@
       @toggle-collapse="sidebarCollapsed = !sidebarCollapsed"
     />
     <el-main class="main">
-      <router-link class="home-entry" to="/dashboard" title="进入综合分析主页">📊 综合主页</router-link>
       <UserMenu
         class="user-menu"
         :user="user"
@@ -512,24 +511,6 @@ defineExpose({ abortActiveStream });
   right: 18px;
   top: 12px;
   z-index: 20;
-}
-
-.home-entry {
-  position: absolute;
-  right: 132px;
-  top: 12px;
-  z-index: 21;
-  color: #292927;
-  background: #eef2ff;
-  border: 1px solid #c7d2fe;
-  border-radius: 8px;
-  padding: 4px 12px;
-  font-size: 12px;
-  text-decoration: none;
-  cursor: pointer;
-}
-.home-entry:hover {
-  background: #e0e7ff;
 }
 
 </style>
