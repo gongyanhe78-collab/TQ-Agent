@@ -145,6 +145,17 @@ def _real_runner_factory(container: Any, user_id: str) -> Any:
                     str(item.get("chunk_id") or "") for item in response.get("chunks") or []
                 ],
                 answer=str(response.get("answer") or ""),
+                contexts=[
+                    "\n".join(
+                        str(part or "").strip()
+                        for part in (
+                            item.get("title"),
+                            item.get("text"),
+                        )
+                        if str(part or "").strip()
+                    )
+                    for item in response.get("chunks") or []
+                ],
                 cited_evidence_ids=[
                     str(item.get("citation_id") or "")
                     for item in response.get("citations") or []
@@ -205,6 +216,7 @@ def main() -> int:
     parser.add_argument("--output-md", type=Path, default=Path(".tmp/eval-report.md"))
     parser.add_argument("--gate", action="store_true", help="运行后执行门禁检查，不达标返回非零")
     parser.add_argument("--skip-integrity", action="store_true", help="跳过引用完整性检查")
+    parser.add_argument("--no-ragas", action="store_true", help="跳过 Ragas 客观回答指标（默认开启）")
     args = parser.parse_args()
 
     if not args.dataset.is_file():
@@ -271,6 +283,18 @@ def main() -> int:
         case_id=args.case_id,
         category=args.category,
     )
+    # 真实模式默认追加 Ragas 客观回答指标（faithfulness / answer_relevancy），
+    # 结果写入 summary（ragas_ 前缀），供报告与基线对比展示；--no-ragas 可关闭。
+    if report.real_model and not args.no_ragas:
+        from app.core.config import Settings
+        from .metrics.ragas_metrics import run_ragas_answer_metrics
+
+        ragas_scores = run_ragas_answer_metrics(
+            report.results,
+            Settings.from_env(),
+        )
+        if ragas_scores:
+            report.summary.update(ragas_scores)
     write_json(report, args.output_json)
     write_markdown(report, args.output_md)
     print(json.dumps(report.summary, ensure_ascii=False, indent=2))

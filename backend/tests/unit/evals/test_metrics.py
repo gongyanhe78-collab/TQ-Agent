@@ -113,3 +113,88 @@ class TestAnswerMetrics(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TestRagasMetrics(unittest.TestCase):
+    """Ragas 客观回答指标：样本筛选与评分聚合（mock 远端评判）。"""
+
+    def test_collect_ragas_samples_filters(self) -> None:
+        """无回答、无上下文、拒答样例应被过滤，只留可评估样例。"""
+        from evals.metrics.ragas_metrics import collect_ragas_samples
+
+        results = [
+            _result(case_id="a", answer="答1", contexts=["ctx-a"]),
+            _result(case_id="b", answer="答2", contexts=[]),
+            _result(case_id="c", answer="", contexts=["ctx-c"]),
+            _result(case_id="d", answer="无相关结果", contexts=["ctx-d"], no_result=True),
+        ]
+        samples = collect_ragas_samples(results)
+        self.assertEqual(len(samples), 1)
+        self.assertEqual(samples[0]["user_input"], "q")
+        self.assertEqual(samples[0]["response"], "答1")
+        self.assertEqual(samples[0]["retrieved_contexts"], ["ctx-a"])
+
+    def test_run_ragas_answer_metrics_mocked(self) -> None:
+        """mock ragas evaluate 后应正确聚合平均分与样本数。"""
+        import unittest.mock as mock
+
+        import ragas
+
+        from evals.metrics.ragas_metrics import run_ragas_answer_metrics
+
+        results = [
+            _result(case_id="a", question="q1", answer="答1", contexts=["ctx-a"]),
+            _result(case_id="b", question="q2", answer="答2", contexts=["ctx-b"]),
+        ]
+        settings = mock.MagicMock()
+        settings.dashscope_api_key = "key"
+        settings.dashscope_base_url = "https://example.com"
+        settings.dashscope_chat_model = "qwen3-flash"
+        fake_scores = [
+            {"faithfulness": 0.8, "answer_relevancy": 0.9},
+            {"faithfulness": 0.6, "answer_relevancy": 0.7},
+        ]
+        with (
+            mock.patch.object(ragas, "evaluate") as fake_eval,
+            mock.patch.object(ragas, "EvaluationDataset") as fake_ds,
+            mock.patch.object(ragas, "RunConfig"),
+            mock.patch("langchain_openai.ChatOpenAI") as fake_chat,
+            mock.patch("openai.OpenAI") as fake_openai,
+        ):
+            fake_eval.return_value.scores = fake_scores
+            out = run_ragas_answer_metrics(results, settings)
+        fake_ds.from_list.assert_called_once()
+        fake_chat.assert_called_once()
+        fake_openai.assert_called_once()
+        self.assertAlmostEqual(out["ragas_faithfulness"], 0.7)
+        self.assertAlmostEqual(out["ragas_answer_relevancy"], 0.8)
+        self.assertEqual(out["ragas_sample_count"], 2.0)
+
+    def test_run_ragas_no_samples(self) -> None:
+        """无可用样例时返回空字典，不阻塞评测。"""
+        import unittest.mock as mock
+
+        from evals.metrics.ragas_metrics import run_ragas_answer_metrics
+
+        results = [_result(case_id="a", answer="", contexts=[])]
+        settings = mock.MagicMock()
+        self.assertEqual(run_ragas_answer_metrics(results, settings), {})
+
+    def test_run_ragas_missing_dependency(self) -> None:
+        """缺少 ragas 依赖时应返回空字典（模拟 ImportError）。"""
+        import builtins
+        import unittest.mock as mock
+
+        from evals.metrics import ragas_metrics
+
+        real_import = builtins.__import__
+
+        def fake_import(name, *args, **kwargs):
+            """拦截 ragas 相关导入以模拟缺依赖。"""
+            if name == "ragas" or name.startswith("ragas."):
+                raise ImportError("no ragas")
+            return real_import(name, *args, **kwargs)
+
+        results = [_result(case_id="a", answer="答", contexts=["ctx"])]
+        settings = mock.MagicMock()
+        with mock.patch("builtins.__import__", side_effect=fake_import):
+            self.assertEqual(ragas_metrics.run_ragas_answer_metrics(results, settings), {})

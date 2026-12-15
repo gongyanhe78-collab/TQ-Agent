@@ -104,6 +104,17 @@ def _snapshot_result(case: GoldenCase, result: dict[str, Any]) -> EvaluationCase
             str(item.get("chunk_id") or "") for item in result.get("chunks") or []
         ],
         answer=str(result.get("answer") or ""),
+        contexts=[
+            "\n".join(
+                str(part or "").strip()
+                for part in (
+                    item.get("title"),
+                    item.get("text"),
+                )
+                if str(part or "").strip()
+            )
+            for item in result.get("chunks") or []
+        ],
         cited_evidence_ids=[
             str(item.get("citation_id") or "") for item in result.get("citations") or []
         ],

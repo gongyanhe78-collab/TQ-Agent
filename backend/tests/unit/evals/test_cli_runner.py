@@ -13,10 +13,11 @@ from evals.schemas.dataset import GoldenCase
 
 
 class _Supervisor:
-    """记录多轮评测调用。"""
+    """记录多轮评测调用；chunks 可由测试注入以验证上下文快照。"""
 
     def __init__(self) -> None:
         self.calls = []
+        self.chunks: list[dict] = []
 
     def answer(self, question, **kwargs):
         self.calls.append({"question": question, **kwargs})
@@ -26,7 +27,7 @@ class _Supervisor:
             "route": "agent_loop",
             "session_id": "session-1",
             "cases": [{"case_code": "2025-07-03"}],
-            "chunks": [],
+            "chunks": self.chunks,
             "citations": [],
         }
 
@@ -68,3 +69,22 @@ class RealRunnerTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class RealRunnerContextTest(unittest.TestCase):
+    """真实执行器应把检索 chunks 的 title+text 快照为 Ragas 上下文。"""
+
+    def test_runner_snapshots_contexts(self) -> None:
+        """chunks 文本应进入 result.contexts，供 Ragas 客观指标评估。"""
+        container = _Container()
+        container.supervisor.chunks = [
+            {"chunk_id": "chunk-1", "title": "标题", "text": "正文"},
+        ]
+        runner = _real_runner_factory(container, "eval-user")
+        case = GoldenCase(
+            case_id="c1",
+            category="检索",
+            question="q",
+            expected_route="agent_loop",
+        )
+        result = runner(case)
+        self.assertEqual(result.contexts, ["标题\n正文"])

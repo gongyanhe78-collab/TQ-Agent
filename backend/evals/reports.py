@@ -79,6 +79,28 @@ def write_markdown(report: EvaluationReport, path: Path) -> None:
             "`evidence_id_hit_rate` 无可评估样本；chunk 检索质量继续由"
             "`backend/evals/retrieval_golden_100.json` 的离线检索指标评估。",
         ])
+    ragas_keys = [
+        key for key in report.summary
+        if key.startswith("ragas_") and key != "ragas_sample_count"
+    ]
+    if ragas_keys:
+        lines.extend([
+            "",
+            "## Ragas 客观指标（LLM-as-Judge）",
+            "",
+            "> 忠实度（faithfulness）：回答忠于检索上下文的程度；回答相关性"
+            "（answer_relevancy）：回答切题程度。由 DashScope 兼容端点作为评判模型计算，"
+            "供参考，不参与硬门禁。",
+            "",
+            "| 指标 | 值 |",
+            "| --- | --- |",
+        ])
+        for key in ragas_keys:
+            lines.append(f"| {key} | {report.summary.get(key)} |")
+        if report.summary.get("ragas_sample_count", 0) > 0:
+            lines.append(
+                f"| 评估样本数 | {int(report.summary['ragas_sample_count'])} |"
+            )
     lines.append("")
     lines.append("## 失败样例")
     lines.append("")

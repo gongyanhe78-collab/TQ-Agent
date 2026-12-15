@@ -108,6 +108,7 @@ class EvaluationCaseResult(BaseModel):
     actual_case_codes: list[str] = Field(default_factory=list)
     actual_chunk_ids: list[str] = Field(default_factory=list)
     answer: str = ""
+    contexts: list[str] = Field(default_factory=list)  # 回答所用检索上下文文本（供 Ragas 客观指标评估）
     cited_evidence_ids: list[str] = Field(default_factory=list)
     no_result: bool = False
     abstained: bool = False

@@ -66,6 +66,21 @@ def compare(report: Path, baseline: Path, threshold: float) -> int:
         ok = ok and not regressed
         flag = "[通过]" if not regressed else "[回退]"
         print(f"  {flag} {metric}: {old} -> {cur}（Δ{delta:+.4f}，阈值 {gate}，容差 {threshold}）")
+    # Ragas 客观指标：信息性对比（不进硬门禁，避免 LLM-as-Judge 抖动误报）。
+    ragas_keys = sorted(
+        key for key in current
+        if key.startswith("ragas_") and key != "ragas_sample_count"
+    )
+    if ragas_keys:
+        print("Ragas 客观指标（信息性，不进门禁）：")
+        for key in ragas_keys:
+            cur = current.get(key)
+            old = base.get(key)
+            if old is None:
+                print(f"  {key}: {cur}（无基线）")
+                continue
+            delta = cur - old
+            print(f"  {key}: {old} -> {cur}（Δ{delta:+.4f}）")
     return 0 if ok else 1
 
 

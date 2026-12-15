@@ -39,3 +39,34 @@ class HarnessSummaryTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class HarnessContextSnapshotTest(unittest.TestCase):
+    """_snapshot_result 应保存检索上下文文本供 Ragas 评估。"""
+
+    def test_snapshot_keeps_chunk_contexts(self) -> None:
+        """chunks 的 title+text 应快照进 contexts 字段。"""
+        from evals.runners.harness import _snapshot_result
+        from evals.schemas.dataset import GoldenCase
+
+        case = GoldenCase(
+            case_id="c1",
+            category="检索",
+            question="q",
+            expected_route="hybrid",
+        )
+        raw = {
+            "route": "hybrid",
+            "answer": "答",
+            "cases": [],
+            "chunks": [
+                {"chunk_id": "chunk-1", "title": "标题A", "text": "正文A"},
+                {"chunk_id": "chunk-2", "title": "", "text": "正文B"},
+                {"chunk_id": "chunk-3", "title": "标题C", "text": ""},
+            ],
+            "citations": [],
+        }
+        result = _snapshot_result(case, raw)
+        self.assertIn("标题A\n正文A", result.contexts)
+        self.assertIn("正文B", result.contexts)
+        self.assertIn("标题C", result.contexts)  # text 为空时 title 保留
+        self.assertEqual(result.actual_chunk_ids, ["chunk-1", "chunk-2", "chunk-3"])
