@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>山西省气象灾害预警反馈主页（展示图）</title>
+<style>
+:root{
+  --blue:#2563eb; --blue-soft:#eff6ff; --green:#16a34a; --green-soft:#f0fdf4;
+  --orange:#ea580c; --orange-soft:#fff7ed; --red:#dc2626; --red-soft:#fef2f2;
+  --amber:#d97706; --amber-soft:#fffbeb; --gray:#64748b; --line:#e2e8f0; --bg:#f1f5f9;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:"Microsoft YaHei","PingFang SC",sans-serif;background:var(--bg);color:#0f172a;font-size:14px}
+.page{max-width:1280px;margin:0 auto;padding:20px}
+header.top{background:#fff;border-radius:16px;padding:16px 24px;display:flex;align-items:center;gap:16px;box-shadow:0 1px 3px rgba(15,23,42,.08);margin-bottom:20px}
+.logo{display:flex;align-items:center;gap:10px;font-size:18px;font-weight:700}
+.logo .ico{width:36px;height:36px;border-radius:10px;background:linear-gradient(135deg,#2563eb,#06b6d4);display:flex;align-items:center;justify-content:center;color:#fff;font-size:20px}
+.nav{margin-left:auto;display:flex;gap:6px;background:var(--bg);padding:4px;border-radius:10px}
+.nav a{padding:7px 16px;border-radius:8px;text-decoration:none;color:var(--gray);font-weight:600}
+.nav a.on{background:#fff;color:var(--blue);box-shadow:0 1px 2px rgba(15,23,42,.12)}
+.month-pick{display:flex;align-items:center;gap:8px;font-weight:600}
+.month-pick select{padding:6px 10px;border:1px solid var(--line);border-radius:8px;font-size:14px;background:#fff;color:#0f172a}
+section{background:#fff;border-radius:16px;padding:20px 24px;box-shadow:0 1px 3px rgba(15,23,42,.08);margin-bottom:20px}
+.sec-title{display:flex;align-items:center;gap:10px;margin-bottom:16px}
+.sec-title h2{font-size:16px}
+.sec-title .tag{font-size:12px;color:var(--gray);background:var(--bg);padding:2px 8px;border-radius:6px}
+.kpis{display:grid;grid-template-columns:repeat(5,1fr);gap:14px}
+.kpi{background:linear-gradient(160deg,#f8fafc,#fff);border:1px solid var(--line);border-radius:14px;padding:16px;position:relative;overflow:hidden}
+.kpi .bar{position:absolute;left:0;top:0;bottom:0;width:4px}
+.kpi .lbl{font-size:12px;color:var(--gray);margin-bottom:8px}
+.kpi .num{font-size:30px;font-weight:800;line-height:1}
+.kpi .sub{font-size:12px;color:var(--gray);margin-top:6px}
+.kpi.blue .bar{background:var(--blue)} .kpi.green .bar{background:var(--green)}
+.kpi.red .bar{background:var(--red)} .kpi.orange .bar{background:var(--orange)} .kpi.amber .bar{background:var(--amber)}
+.charts{display:grid;grid-template-columns:1.2fr 1fr;gap:18px}
+.chart-card{border:1px solid var(--line);border-radius:14px;padding:14px}
+.chart-card h3{font-size:13px;color:var(--gray);font-weight:600;margin-bottom:12px}
+.bars{display:flex;align-items:flex-end;gap:10px;height:170px;padding:0 4px}
+.bar-col{flex:1;display:flex;flex-direction:column;align-items:center;gap:6px;height:100%;justify-content:flex-end}
+.bar-stack{width:34px;border-radius:5px 5px 0 0;position:relative}
+.bar-val{font-size:11px;font-weight:700;color:#334155}
+.bar-m{font-size:11px;color:var(--gray)}
+.legend{display:flex;flex-wrap:wrap;gap:10px;margin-top:12px}
+.legend span{display:flex;align-items:center;gap:5px;font-size:12px;color:#475569}
+.legend i{width:10px;height:10px;border-radius:3px;display:inline-block}
+.line-wrap{height:170px;position:relative;padding-top:10px}
+svg{width:100%;height:100%;overflow:visible}
+.heat{overflow-x:auto}
+table.heatmap{border-collapse:collapse;width:100%;min-width:860px}
+.heatmap th,.heatmap td{border:1px solid var(--line);font-size:11px;text-align:center;padding:4px 0;min-width:22px}
+.heatmap th.city{position:sticky;left:0;background:#f8fafc;font-weight:700;z-index:2;text-align:left;padding-left:8px;min-width:56px}
+.heatmap th.day{background:#f8fafc;color:var(--gray);font-weight:600}
+.c-hit{background:#bbf7d0;color:#14532d}
+.c-warn{background:#bfdbfe;color:#1e3a8a}
+.c-act{background:#fde68a;color:#78350f}
+.c-phit{background:#d9f99d;color:#3f6212}
+.c-none{background:#fff;color:#cbd5e1}
+.city-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+.city-card{border:1px solid var(--line);border-radius:12px;padding:12px;background:#fff}
+.city-card .nm{font-weight:700;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center}
+.city-card .rate{font-size:12px;font-weight:700;color:var(--blue)}
+.city-card .row{display:flex;justify-content:space-between;font-size:12px;color:#475569;padding:3px 0;border-top:1px dashed #f1f5f9}
+.fb-list{display:flex;flex-direction:column;gap:14px}
+.fb-item{border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.fb-head{display:flex;align-items:center;gap:10px;padding:12px 16px;background:#f8fafc;border-bottom:1px solid var(--line)}
+.fb-type{font-weight:700}
+.badge{padding:2px 10px;border-radius:999px;font-size:12px;font-weight:600}
+.b-hit{background:var(--green-soft);color:var(--green)} .b-fa{background:var(--orange-soft);color:var(--orange)}
+.fb-body{display:grid;grid-template-columns:1fr 1fr 1fr;gap:0}
+.fb-col{padding:14px 16px;border-right:1px solid var(--line)}
+.fb-col:last-child{border-right:none}
+.fb-col .ph{font-size:12px;font-weight:700;margin-bottom:8px;display:flex;align-items:center;gap:6px}
+.fb-col .ph i{width:8px;height:8px;border-radius:50%;display:inline-block}
+.fb-col p{font-size:12.5px;color:#334155;line-height:1.7}
+.fb-col .k{color:var(--gray)}
+.legend-foot{display:flex;gap:14px;margin-top:12px;font-size:12px;color:#475569;flex-wrap:wrap}
+.note{font-size:12px;color:var(--gray);margin-top:12px;border-top:1px dashed var(--line);padding-top:8px}
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="top">
+    <div class="logo"><span class="ico">🌦️</span> 山西省气象灾害预警反馈主页</div>
+    <div class="nav"><a href="#" class="on">预警反馈主页</a><a href="#">聊天问答</a></div>
+    <div class="month-pick">月份 <select id="monthSel"></select></div>
+  </header>
+
+  <section>
+    <div class="sec-title"><h2>月报整体展示</h2><span class="tag">按月聚合 · 预警发布与反馈</span></div>
+    <div class="kpis" id="kpis"></div>
+    <div class="charts" style="margin-top:18px">
+      <div class="chart-card">
+        <h3>📊 月度预警发布量（按灾种）</h3>
+        <div class="bars" id="barChart"></div>
+        <div class="legend" id="barLegend"></div>
+      </div>
+      <div class="chart-card">
+        <h3>📈 月度命中率趋势</h3>
+        <div class="line-wrap"><svg id="lineChart" viewBox="0 0 520 190"></svg></div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="sec-title"><h2>市一级预报情况（2025年3月）</h2><span class="tag">11 市 × 逐日 预警/实况/命中</span></div>
+    <div class="heat" id="heat"></div>
+    <div class="legend-foot" id="heatLegend"></div>
+  </section>
+
+  <section>
+    <div class="sec-title"><h2>市月度汇总（2025年3月）</h2><span class="tag">发布覆盖 / 命中 / 待反馈 / 实况天数</span></div>
+    <div class="city-grid" id="cityGrid"></div>
+  </section>
+
+  <section>
+    <div class="sec-title"><h2>预警反馈 · 前中后对比（2025年3月示例）</h2><span class="tag">前=预警发布 / 中=过程实况 / 后=判定</span></div>
+    <div class="fb-list" id="fbList"></div>
+  </section>
+
+  <div class="note">※ 展示图基于当前数据库真实数据自动派生（warning 219 条 / case_record 24 条），命中/空报判定为演示口径：预警生效日=发布日+次日，区域按市展开；正式口径待业务确认后实现。</div>
+</div>
+<script>
+const DATA = {"cities": ["太原", "大同", "朔州", "忻州", "阳泉", "晋中", "吕梁", "长治", "晋城", "临汾", "运城"], "months": ["2025-01", "2025-02", "2025-03", "2025-04", "2025-05", "2025-06", "2025-07"], "monthly": {"2025-01": {"issued": 21, "hit": 11, "false_alarm": 10, "miss": 101, "hit_rate": 52.4, "by_type": {"大风": 10, "道路结冰": 4, "寒潮": 4, "暴雪": 3}}, "2025-02": {"issued": 15, "hit": 7, "false_alarm": 8, "miss": 121, "hit_rate": 46.7, "by_type": {"寒潮": 3, "大风": 8, "低温": 1, "沙尘": 1, "道路结冰": 2}}, "2025-03": {"issued": 44, "hit": 19, "false_alarm": 25, "miss": 139, "hit_rate": 43.2, "by_type": {"寒潮": 3, "道路结冰": 10, "大风": 13, "暴雪": 2, "沙尘": 13, "霜冻": 3}}, "2025-04": {"issued": 42, "hit": 20, "false_alarm": 22, "miss": 22, "hit_rate": 47.6, "by_type": {"大风": 19, "霜冻": 10, "寒潮": 3, "沙尘": 8, "雾": 1, "雷暴大风": 1}}, "2025-05": {"issued": 26, "hit": 13, "false_alarm": 13, "miss": 110, "hit_rate": 50.0, "by_type": {"霜冻": 3, "大风": 12, "沙尘": 4, "高温": 3, "雷暴大风": 3, "暴雨": 1}}, "2025-06": {"issued": 31, "hit": 11, "false_alarm": 20, "miss": 141, "hit_rate": 35.5, "by_type": {"大风": 5, "高温": 8, "雷暴大风": 15, "暴雨": 3}}, "2025-07": {"issued": 40, "hit": 33, "false_alarm": 7, "miss": 247, "hit_rate": 82.5, "by_type": {"暴雨": 15, "高温": 14, "雷暴大风": 11}}}, "matrix": {"太原": {"2025-03-01": "命中", "2025-03-02": "命中", "2025-03-03": "部分命中", "2025-03-04": "预警", "2025-03-05": "无", "2025-03-06": "预警", "2025-03-07": "预警", "2025-03-08": "无", "2025-03-09": "无", "2025-03-10": "无", "2025-03-11": "预警", "2025-03-12": "预警", "2025-03-13": "预警", "2025-03-14": "部分命中", "2025-03-15": "部分命中", "2025-03-16": "预警", "2025-03-17": "预警", "2025-03-18": "预警", "2025-03-19": "无", "2025-03-20": "预警", "2025-03-21": "预警", "2025-03-22": "预警", "2025-03-23": "预警", "2025-03-24": "预警", "2025-03-25": "命中", "2025-03-26": "命中", "2025-03-27": "命中", "2025-03-28": "命中", "2025-03-29": "预警", "2025-03-30": "预警", "2025-03-31": "预警"}, "大同": {"2025-03-01": "命中", "2025-03-02": "命中", "2025-03-03": "部分命中", "2025-03-04": "预警", "2025-03-05": "预警", "2025-03-06": "预警", "2025-03-07": "预警", "2025-03-08": "无", "2025-03-09": "无", "2025-03-10": "无", "2025-03-11": "预警", "2025-03-12": "预警", "2025-03-13": "预警", "2025-03-14": "命中", "2025-03-15": "命中", "2025-03-16": "预警", "2025-03-17": "预警", "2025-03-18": "预警", "2025-03-19": "无", "2025-03-20": "预警", "2025-03-21": "预警", "2025-03-22": "预警", "2025-03-23": "预警", "2025-03-24": "预警", "2025-03-25": "命中", "2025-03-26": "命中", "2025-03-27": "命中", "2025-03-28": "命中", "2025-03-29": "预警", "2025-03-30": "预警", "2025-03-31": "预警"}, "朔州": {"2025-03-01": "部分命中", "2025-03-02": "命中", "2025-03-03": "命中", "2025-03-04": "预警", "2025-03-05": "预警", "2025-03-06": "预警", "2025-03-07": "预警", "2025-03-08": "无", "2025-03-09": "无", "2025-03-10": "无", "2025-03-11": "预警", "2025-03-12": "预警", "2025-03-13": "预警", "2025-03-14": "命中", "2025-03-15": "命中", "2025-03-16": "预警", "2025-03-17": "预警", "2025-03-18": "预警", "2025-03-19": "无", "2025-03-20": "预警", "2025-03-21": "预警", "2025-03-22": "预警", "2025-03-23": "预警", "2025-03-24": "预警", "2025-03-25": "命中", "2025-03-26": "命中", "2025-03-27": "命中", "2025-03-28": "命中", "2025-03-29": "预警", "2025-03-30": "预警", "2025-03-31": "预警"}, "忻州": {"2025-03-01": "命中", "2025-03-02": "命中", "2025-03-03": "命中", "2025-03-04": "预警", "2025-03-05": "预警", "2025-03-06": "预警", "2025-03-07": "预警", "2025-03-08": "无", "2025-03-09": "无", "2025-03-10": "无", "2025-03-11": "预警", "2025-03-12": "预警", "2025-03-13": "预警", "2025-03-14": "命中", "2025-03-15": "命中", "2025-03-16": "预警", "2025-03-17": "预警", "2025-03-18": "预警", "2025-03-19": "无", "2025-03-20": "预警", "2025-03-21": "预警", "2025-03-22": "预警", "2025-03-23": "预警", "2025-03-24": "预警", "2025-03-25": "命中", "2025-03-26": "命中", "2025-03-27": "命中", "2025-03-28": "命中", "2025-03-29": "预警", "2025-03-30": "预警", "2025-03-31": "预警"}, "阳泉": {"2025-03-01": "命中", "2025-03-02": "命中", "2025-03-03": "部分命中", "2025-03-04": "预警", "2025-03-05": "预警", "2025-03-06": "预警", "2025-03-07": "预警", "2025-03-08": "无", "2025-03-09": "无", "2025-03-10": "无", "2025-03-11": "预警", "2025-03-12": "预警", "2025-03-13": "预警", "2025-03-14": "命中", "2025-03-15": "命中", "2025-03-16": "预警", "2025-03-17": "预警", "2025-03-18": "预警", "2025-03-19": "无", "2025-03-20": "预警", "2025-03-21": "预警", "2025-03-22": "预警", "2025-03-23": "预警", "2025-03-24": "预警", "2025-03-25": "命中", "2025-03-26": "命中", "2025-03-27": "命中", "2025-03-28": "命中", "2025-03-29": "预警", "2025-03-30": "预警", "2025-03-31": "预警"}, "晋中": {"2025-03-01": "命中", "2025-03-02": "命中", "2025-03-03": "命中", "2025-03-04": "预警", "2025-03-05": "预警", "2025-03-06": "预警", "2025-03-07": "预警", "2025-03-08": "无", "2025-03-09": "无", "2025-03-10": "无", "2025-03-11": "预警", "2025-03-12": "预警", "2025-03-13": "预警", "2025-03-14": "命中", "2025-03-15": "命中", "2025-03-16": "预警", "2025-03-17": "预警", "2025-03-18": "预警", "2025-03-19": "无", "2025-03-20": "预警", "2025-03-21": "预警", "2025-03-22": "预警", "2025-03-23": "预警", "2025-03-24": "预警", "2025-03-25": "命中", "2025-03-26": "命中", "2025-03-27": "命中", "2025-03-28": "命中", "2025-03-29": "预警", "2025-03-30": "预警", "2025-03-31": "预警"}, "吕梁": {"2025-03-01": "命中", "2025-03-02": "命中", "2025-03-03": "命中", "2025-03-04": "预警", "2025-03-05": "预警", "2025-03-06": "预警", "2025-03-07": "预警", "2025-03-08": "无", "2025-03-09": "无", "2025-03-10": "无", "2025-03-11": "预警", "2025-03-12": "预警", "2025-03-13": "预警", "2025-03-14": "命中", "2025-03-15": "命中", "2025-03-16": "预警", "2025-03-17": "预警", "2025-03-18": "预警", "2025-03-19": "无", "2025-03-20": "预警", "2025-03-21": "预警", "2025-03-22": "预警", "2025-03-23": "预警", "2025-03-24": "预警", "2025-03-25": "命中", "2025-03-26": "命中", "2025-03-27": "命中", "2025-03-28": "命中", "2025-03-29": "预警", "2025-03-30": "预警", "2025-03-31": "预警"}, "长治": {"2025-03-01": "命中", "2025-03-02": "命中", "2025-03-03": "命中", "2025-03-04": "预警", "2025-03-05": "预警", "2025-03-06": "预警", "2025-03-07": "预警", "2025-03-08": "无", "2025-03-09": "无", "2025-03-10": "无", "2025-03-11": "预警", "2025-03-12": "预警", "2025-03-13": "预警", "2025-03-14": "命中", "2025-03-15": "命中", "2025-03-16": "预警", "2025-03-17": "预警", "2025-03-18": "预警", "2025-03-19": "无", "2025-03-20": "预警", "2025-03-21": "预警", "2025-03-22": "预警", "2025-03-23": "预警", "2025-03-24": "预警", "2025-03-25": "命中", "2025-03-26": "命中", "2025-03-27": "命中", "2025-03-28": "命中", "2025-03-29": "预警", "2025-03-30": "预警", "2025-03-31": "预警"}, "晋城": {"2025-03-01": "命中", "2025-03-02": "命中", "2025-03-03": "命中", "2025-03-04": "预警", "2025-03-05": "预警", "2025-03-06": "无", "2025-03-07": "无", "2025-03-08": "无", "2025-03-09": "无", "2025-03-10": "无", "2025-03-11": "预警", "2025-03-12": "预警", "2025-03-13": "预警", "2025-03-14": "命中", "2025-03-15": "命中", "2025-03-16": "预警", "2025-03-17": "预警", "2025-03-18": "预警", "2025-03-19": "无", "2025-03-20": "预警", "2025-03-21": "预警", "2025-03-22": "预警", "2025-03-23": "预警", "2025-03-24": "预警", "2025-03-25": "命中", "2025-03-26": "命中", "2025-03-27": "命中", "2025-03-28": "命中", "2025-03-29": "预警", "2025-03-30": "预警", "2025-03-31": "预警"}, "临汾": {"2025-03-01": "命中", "2025-03-02": "命中", "2025-03-03": "命中", "2025-03-04": "预警", "2025-03-05": "预警", "2025-03-06": "预警", "2025-03-07": "预警", "2025-03-08": "无", "2025-03-09": "无", "2025-03-10": "无", "2025-03-11": "预警", "2025-03-12": "预警", "2025-03-13": "预警", "2025-03-14": "命中", "2025-03-15": "命中", "2025-03-16": "预警", "2025-03-17": "预警", "2025-03-18": "预警", "2025-03-19": "无", "2025-03-20": "预警", "2025-03-21": "预警", "2025-03-22": "预警", "2025-03-23": "预警", "2025-03-24": "预警", "2025-03-25": "命中", "2025-03-26": "命中", "2025-03-27": "命中", "2025-03-28": "命中", "2025-03-29": "预警", "2025-03-30": "预警", "2025-03-31": "预警"}, "运城": {"2025-03-01": "命中", "2025-03-02": "命中", "2025-03-03": "命中", "2025-03-04": "预警", "2025-03-05": "预警", "2025-03-06": "无", "2025-03-07": "无", "2025-03-08": "无", "2025-03-09": "无", "2025-03-10": "无", "2025-03-11": "预警", "2025-03-12": "预警", "2025-03-13": "预警", "2025-03-14": "命中", "2025-03-15": "命中", "2025-03-16": "预警", "2025-03-17": "预警", "2025-03-18": "预警", "2025-03-19": "无", "2025-03-20": "预警", "2025-03-21": "预警", "2025-03-22": "无", "2025-03-23": "预警", "2025-03-24": "预警", "2025-03-25": "命中", "2025-03-26": "命中", "2025-03-27": "命中", "2025-03-28": "命中", "2025-03-29": "预警", "2025-03-30": "预警", "2025-03-31": "预警"}}, "city_stats": [{"name": "太原", "hit": 6, "partial": 3, "warn": 17, "actual": 0, "cover": 26, "rate": 26}, {"name": "大同", "hit": 8, "partial": 1, "warn": 18, "actual": 0, "cover": 27, "rate": 31}, {"name": "朔州", "hit": 8, "partial": 1, "warn": 18, "actual": 0, "cover": 27, "rate": 31}, {"name": "忻州", "hit": 9, "partial": 0, "warn": 18, "actual": 0, "cover": 27, "rate": 33}, {"name": "阳泉", "hit": 8, "partial": 1, "warn": 18, "actual": 0, "cover": 27, "rate": 31}, {"name": "晋中", "hit": 9, "partial": 0, "warn": 18, "actual": 0, "cover": 27, "rate": 33}, {"name": "吕梁", "hit": 9, "partial": 0, "warn": 18, "actual": 0, "cover": 27, "rate": 33}, {"name": "长治", "hit": 9, "partial": 0, "warn": 18, "actual": 0, "cover": 27, "rate": 33}, {"name": "晋城", "hit": 9, "partial": 0, "warn": 16, "actual": 0, "cover": 25, "rate": 36}, {"name": "临汾", "hit": 9, "partial": 0, "warn": 18, "actual": 0, "cover": 27, "rate": 33}, {"name": "运城", "hit": 9, "partial": 0, "warn": 15, "actual": 0, "cover": 24, "rate": 38}], "type_names": ["大风", "道路结冰", "寒潮", "暴雪", "低温", "沙尘"], "TYPE_COLORS": ["#3b82f6", "#f59e0b", "#8b5cf6", "#06b6d4", "#ec4899", "#84cc16", "#f43f5e"], "sample": [{"t": "2025-03-01 10:41", "type": "寒潮", "level": "蓝色", "variant": "", "area": "忻州东部、太原中东部、吕梁中南部、晋中、阳泉、长治、晋城、临汾等地的部分地区。", "result": "命中", "cities": ["临汾", "吕梁", "大同", "太原", "忻州", "晋中", "晋城", "运城", "长治", "阳泉"], "case_title": "1-3 日雨雪天气过程", "case_dates": "2025-03-01 ~ 2025-03-03", "case_disasters": ["雨雪", "大风"], "case_regions": ["山西", "山西东部", "太原", "阳泉", "吕梁", "长治", "晋城", "运城"]}, {"t": "2025-03-01 17:14", "type": "道路结冰", "level": "黄色", "variant": "", "area": "大同、朔州、忻州、吕梁东部、太原、晋中东山、阳泉、长治、晋城东部。", "result": "空报", "cities": ["吕梁", "大同", "太原", "忻州", "晋中", "晋城", "朔州", "长治", "阳泉"], "case_title": "1-3 日雨雪天气过程", "case_dates": "2025-03-01 ~ 2025-03-03", "case_disasters": ["雨雪", "大风"], "case_regions": ["山西", "山西东部", "太原", "阳泉", "吕梁", "长治", "晋城", "运城"]}, {"t": "2025-03-02 11:02", "type": "道路结冰", "level": "黄色", "variant": "变更", "area": "忻州东部和西部、阳泉、晋中东山、长治、晋城、运城东部、朔州西部、吕梁、太原西部、临汾西部。", "result": "空报", "cities": ["临汾", "吕梁", "大同", "太原", "忻州", "晋中", "晋城", "朔州", "运城", "长治", "阳泉"], "case_title": "1-3 日雨雪天气过程", "case_dates": "2025-03-01 ~ 2025-03-03", "case_disasters": ["雨雪", "大风"], "case_regions": ["山西", "山西东部", "太原", "阳泉", "吕梁", "长治", "晋城", "运城"]}, {"t": "2025-03-02 11:13", "type": "大风", "level": "蓝色", "variant": "", "area": "忻州西部、吕梁、临汾、晋中、长治、晋城等地的部分地区。", "result": "命中", "cities": ["临汾", "吕梁", "忻州", "晋中", "晋城", "朔州", "运城", "长治"], "case_title": "1-3 日雨雪天气过程", "case_dates": "2025-03-01 ~ 2025-03-03", "case_disasters": ["雨雪", "大风"], "case_regions": ["山西", "山西东部", "太原", "阳泉", "吕梁", "长治", "晋城", "运城"]}, {"t": "2025-03-03 10:08", "type": "暴雪", "level": "蓝色", "variant": "", "area": "运城、晋城。", "result": "命中", "cities": ["晋城", "运城"], "case_title": "1-3 日雨雪天气过程", "case_dates": "2025-03-01 ~ 2025-03-03", "case_disasters": ["雨雪", "大风"], "case_regions": ["山西", "山西东部", "太原", "阳泉", "吕梁", "长治", "晋城", "运城"]}, {"t": "2025-03-03 10:39", "type": "道路结冰", "level": "黄色", "variant": "变更", "area": "忻州西部和东部、吕梁东部、太原北部、晋中南部、临汾北部和东部、运城南部、长治、晋城。", "result": "空报", "cities": ["临汾", "吕梁", "大同", "太原", "忻州", "晋中", "晋城", "朔州", "运城", "长治", "阳泉"], "case_title": "1-3 日雨雪天气过程", "case_dates": "2025-03-01 ~ 2025-03-03", "case_disasters": ["雨雪", "大风"], "case_regions": ["山西", "山西东部", "太原", "阳泉", "吕梁", "长治", "晋城", "运城"]}], "mar_days": ["01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31"]};
+const MONTHS = DATA.months;
+const mLabel = m => m.slice(5)+'月';
+const cur = '2025-03';
+
+// 月份选择
+const sel = document.getElementById('monthSel');
+MONTHS.forEach(m=>{const o=document.createElement('option');o.value=m;o.textContent=mLabel(m)+'（2025）';sel.appendChild(o);});
+sel.value=cur;
+
+function renderKPI(m){
+  const d = DATA.monthly[m];
+  const kpis = [
+    {cls:'blue',lbl:'发布预警（期）',num:d.issued,sub:'本月发布预警数量'},
+    {cls:'green',lbl:'命中',num:d.hit,sub:'预警对应实况发生'},
+    {cls:'orange',lbl:'空报',num:d.false_alarm,sub:'预警但未发生'},
+    {cls:'red',lbl:'漏报',num:d.miss,sub:'实况发生无预警'},
+    {cls:'amber',lbl:'命中率',num:d.hit_rate+'%',sub:'命中 / 发布总数'},
+  ];
+  document.getElementById('kpis').innerHTML = kpis.map(k=>`
+    <div class="kpi ${k.cls}"><div class="bar"></div><div class="lbl">${k.lbl}</div><div class="num">${k.num}</div><div class="sub">${k.sub}</div></div>`).join('');
+}
+
+// 柱状图：按灾种堆叠
+function renderBar(){
+  const byMonth = MONTHS.map(m=>{
+    const bt = DATA.monthly[m].by_type;
+    return DATA.type_names.map(t=>bt[t]||0);
+  });
+  const max = Math.max(...byMonth.flat());
+  const el = document.getElementById('barChart');
+  el.innerHTML = MONTHS.map((m,i)=>{
+    const stacks = byMonth[i].map((v,j)=>{
+      const h = v? Math.round(v/max*150):0;
+      return v? `<div class="bar-stack" style="height:${h}px;background:${DATA.TYPE_COLORS[j]}"></div>`:'';
+    }).join('');
+    const tot = DATA.monthly[m].issued;
+    return `<div class="bar-col"><div class="bar-val">${tot}</div><div style="display:flex;flex-direction:column;justify-content:flex-end;height:150px">${stacks}</div><div class="bar-m">${mLabel(m)}</div></div>`;
+  }).join('');
+  document.getElementById('barLegend').innerHTML = DATA.type_names.map((t,i)=>`<span><i style="background:${DATA.TYPE_COLORS[i]}"></i>${t}</span>`).join('');
+}
+
+// 折线图：命中率
+function renderLine(){
+  const pts = MONTHS.map((m,i)=>[i*86+30, 175 - (DATA.monthly[m].hit_rate/100)*150]);
+  const path = pts.map((p,i)=> (i?'L':'M')+p[0]+','+p[1]).join(' ');
+  let dots='';
+  pts.forEach((p,i)=>{
+    const m = MONTHS[i];
+    dots+=`<circle cx="${p[0]}" cy="${p[1]}" r="4" fill="#2563eb"/><text x="${p[0]}" y="${p[1]-10}" text-anchor="middle" font-size="11" fill="#334155">${DATA.monthly[m].hit_rate}%</text><text x="${p[0]}" y="186" text-anchor="middle" font-size="11" fill="#64748b">${mLabel(m)}</text>`;
+  });
+  document.getElementById('lineChart').innerHTML = `
+    <line x1="30" y1="25" x2="30" y2="175" stroke="#cbd5e1" stroke-width="1"/>
+    <line x1="30" y1="175" x2="520" y2="175" stroke="#cbd5e1" stroke-width="1"/>
+    <path d="${path}" fill="none" stroke="#2563eb" stroke-width="2.5"/>
+    <path d="${path}" fill="none" stroke="#93c5fd" stroke-width="6" opacity="0.35"/>
+    ${dots}`;
+}
+
+// 热力图
+function renderHeat(){
+  const days = DATA.mar_days;
+  const mtx = DATA.matrix;
+  let html = `<table class="heatmap"><thead><tr><th class="city">市 \\ 日</th>${days.map(d=>`<th class="day">${d}</th>`).join('')}</tr></thead><tbody>`;
+  DATA.cities.forEach(city=>{
+    const cells = days.map(d=>{
+      const v = mtx[city]['2025-03-'+d];
+      const cls = {命中:'c-hit',部分命中:'c-phit',预警:'c-warn',实况:'c-act'}[v]||'c-none';
+      const sym = {命中:'✓',部分命中:'◐',预警:'⚠',实况:'●'}[v]||'';
+      return `<td class="${cls}" title="${city} 3月${d}日：${v}">${sym}</td>`;
+    }).join('');
+    html+=`<tr><th class="city">${city}</th>${cells}</tr>`;
+  });
+  html+='</tbody></table>';
+  document.getElementById('heat').innerHTML = html;
+  document.getElementById('heatLegend').innerHTML = `
+    <span><i style="background:#bbf7d0;display:inline-block;width:10px;height:10px;border-radius:2px"></i> 命中：有预警且实况发生</span>
+    <span><i style="background:#d9f99d;display:inline-block;width:10px;height:10px;border-radius:2px"></i> 部分命中</span>
+    <span><i style="background:#bfdbfe;display:inline-block;width:10px;height:10px;border-radius:2px"></i> 预警待反馈（空报候选）</span>
+    <span><i style="background:#fde68a;display:inline-block;width:10px;height:10px;border-radius:2px"></i> 实况（漏报候选）</span>`;
+}
+
+// 城市汇总
+function renderCity(){
+  document.getElementById('cityGrid').innerHTML = DATA.city_stats.map(s=>`
+    <div class="city-card">
+      <div class="nm">${s.name}<span class="rate">命中率 ${s.rate}%</span></div>
+      <div class="row"><span>预警覆盖天数</span><b>${s.cover}</b></div>
+      <div class="row"><span>命中</span><b style="color:var(--green)">${s.hit}</b></div>
+      <div class="row"><span>部分命中</span><b style="color:#65a30d">${s.partial}</b></div>
+      <div class="row"><span>待反馈（空报候选）</span><b style="color:var(--orange)">${s.warn}</b></div>
+      <div class="row"><span>实况天数（漏报候选）</span><b style="color:var(--red)">${s.actual}</b></div>
+    </div>`).join('');
+}
+
+// 前中后
+function renderFB(){
+  document.getElementById('fbList').innerHTML = DATA.sample.map(s=>`
+    <div class="fb-item">
+      <div class="fb-head">
+        <span class="fb-type">${s.type}${s.level}</span>
+        <span style="font-size:12px;color:#64748b">${s.t} · ${s.variant||'常规发布'}</span>
+        <span class="badge ${s.result==='命中'?'b-hit':'b-fa'}">${s.result==='命中'?'命中':'空报'}</span>
+      </div>
+      <div class="fb-body">
+        <div class="fb-col">
+          <div class="ph"><i style="background:var(--blue)"></i> 前 · 预警发布</div>
+          <p><span class="k">预警区域：</span>${s.area}</p>
+        </div>
+        <div class="fb-col">
+          <div class="ph"><i style="background:var(--amber)"></i> 中 · 过程实况</div>
+          <p><span class="k">对应过程：</span>${s.case_title}<br><span class="k">时间：</span>${s.case_dates}<br><span class="k">灾种：</span>${s.case_disasters.join('、')||'—'} <span class="k">区域：</span>${(s.case_regions||[]).slice(0,5).join('、')}</p>
+        </div>
+        <div class="fb-col">
+          <div class="ph"><i style="background:${s.result==='命中'?'var(--green)':'var(--orange)'}"></i> 后 · 反馈判定</div>
+          <p>${s.result==='命中'?`预警覆盖（${s.cities.join('、')}）与实况匹配，判定为<b style="color:var(--green)">命中</b>。`:`预警发布但对应区域/时段未发生匹配灾种实况，判定为<b style="color:var(--orange)">空报</b>，建议人工复核。`}</p>
+        </div>
+      </div>
+    </div>`).join('');
+}
+
+renderKPI(cur); renderBar(); renderLine(); renderHeat(); renderCity(); renderFB();
+sel.addEventListener('change', e=>renderKPI(e.target.value));
+</script>
+</body>
+</html>
