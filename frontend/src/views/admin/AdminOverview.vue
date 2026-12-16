@@ -95,6 +95,7 @@ const quickEntries = [
   { path: "/admin/prompts", icon: "📝", title: "Prompt 版本" },
   { path: "/admin/evals", icon: "📈", title: "评测趋势" },
   { path: "/admin/monitor", icon: "🖥️", title: "监控看板" },
+  { path: "/admin/configs", icon: "⚙️", title: "灰度配置" },
 ];
 
 // 加载指标摘要；失败给出非阻塞提示（页面不崩）。

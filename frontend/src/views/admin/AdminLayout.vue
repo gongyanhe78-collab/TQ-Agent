@@ -18,6 +18,9 @@
         <el-menu-item index="/admin/prompts">
           <el-icon><EditPen /></el-icon><span>Prompt 版本</span>
         </el-menu-item>
+        <el-menu-item index="/admin/configs">
+          <el-icon><Setting /></el-icon><span>灰度配置</span>
+        </el-menu-item>
         <el-menu-item index="/admin/evals">
           <el-icon><TrendCharts /></el-icon><span>评测趋势</span>
         </el-menu-item>
@@ -51,6 +54,7 @@ import {
   EditPen,
   Memo,
   Monitor,
+  Setting,
   TrendCharts,
   User,
 } from "@element-plus/icons-vue";

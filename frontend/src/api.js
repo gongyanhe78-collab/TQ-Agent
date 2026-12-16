@@ -428,3 +428,15 @@ export const fetchAdminEvalTrends = async (limit = 50) =>
   authFetch(`/admin/evals/trends?limit=${limit}`);
 
 export const fetchAdminMetricsSummary = async () => authFetch("/admin/metrics/summary");
+
+// ---------- 灰度配置接口（/api/admin/configs，需 admin 角色） ----------
+export const fetchAdminConfigs = async () => authFetch("/admin/configs");
+
+export const upsertAdminConfig = async (key, rule) =>
+  authFetch(`/admin/configs/${encodeURIComponent(key)}`, {
+    method: "PUT",
+    body: { rule },
+  });
+
+export const deleteAdminConfig = async (key) =>
+  authFetch(`/admin/configs/${encodeURIComponent(key)}`, { method: "DELETE" });
