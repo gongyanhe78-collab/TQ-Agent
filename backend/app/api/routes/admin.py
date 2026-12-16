@@ -116,7 +116,21 @@ def eval_trends(
     admin: AdminUserDep,
     limit: int = Query(default=50, ge=1, le=500),
 ) -> dict[str, Any]:
-    """读取评测趋势（docs/evals/trends/*.jsonl 最近 limit 条）。"""
+    """读取评测趋势：优先读 eval_runs 库，库不可用/为空时回退 docs/evals/trends/*.jsonl。
+
+    说明：评测流程容器化后，评测报告/趋势写库（eval_runs），本接口以库为
+    主数据源；表未建、查库异常或库为空时回退旧文件路径，保证过渡期页面不空。
+    """
+    engine = getattr(services, "engine", None)
+    if engine is not None:
+        try:
+            from app.repositories.eval_repository import list_recent
+
+            records = list_recent(engine, limit=limit)
+            if records:
+                return {"items": records, "total": len(records)}
+        except Exception:  # noqa: BLE001 - 表未建/库异常时回退文件
+            pass
     project_root = getattr(services.settings, "project_root", None)
     if project_root is None:
         raise HTTPException(status_code=503, detail="项目根目录未就绪")

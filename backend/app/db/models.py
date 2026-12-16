@@ -19,6 +19,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    BigInteger,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -437,3 +438,34 @@ class AppConfig(Base):
     version: Mapped[int] = mapped_column(Integer, default=1)
     updated_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class EvalRun(Base):
+    """单次评测运行记录（黄金评测/冒烟/历史导入统一落库）。
+
+    参数说明：
+        recorded_at: 前端时间轴字段，等于 ended_at（兼容旧 JSONL 趋势行）。
+        summary: 汇总指标字典（route_accuracy/case_hit_rate/.../ragas_*）。
+        report: 完整报告（results + failures 明细），便于后续评测详情页。
+        gate_passed: --gate 门禁是否全部达标；未跑门禁为 NULL。
+        mode: golden / runtime-smoke / imported。
+    """
+
+    __tablename__ = "eval_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    dataset_version: Mapped[str] = mapped_column(String(64), index=True)
+    dataset_sha256: Mapped[str] = mapped_column(String(64), default="")
+    git_commit: Mapped[str] = mapped_column(String(40), default="unknown")
+    real_model: Mapped[bool] = mapped_column(Boolean, default=False)
+    mode: Mapped[str] = mapped_column(String(16), index=True, default="golden")
+    summary: Mapped[dict[str, Any]] = mapped_column(json_type(), default=dict)
+    failure_count: Mapped[int] = mapped_column(Integer, default=0)
+    gate_passed: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    report: Mapped[dict[str, Any]] = mapped_column(json_type(), default=dict)
+    report_json_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    report_md_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)

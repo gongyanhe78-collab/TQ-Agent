@@ -81,6 +81,11 @@ x-backend-environment: &backend-environment
   MEMORY_EXTRACT_SWEEP_INTERVAL_SECONDS: ${MEMORY_EXTRACT_SWEEP_INTERVAL_SECONDS:-300}
   MEMORY_EXTRACT_BATCH_LIMIT: ${MEMORY_EXTRACT_BATCH_LIMIT:-50}
   MEMORY_EXTRACT_FALLBACK_RULE: ${MEMORY_EXTRACT_FALLBACK_RULE:-false}
+  # ===== 评测容器化（eval 服务 / 评测数据落库 eval_runs）=====
+  EVAL_GIT_COMMIT: ${EVAL_GIT_COMMIT:-unknown}
+  EVAL_DATASET: ${EVAL_DATASET:-/app/eval_data/golden_v1.json}
+  EVAL_REPORT_DIR: ${EVAL_REPORT_DIR:-/app/var/evals}
+  EVAL_RECORD_DB: ${EVAL_RECORD_DB:-true}
 
 x-backend-build: &backend-build
   context: .
@@ -444,7 +449,34 @@ services:
     networks:
       - risk-stack
 
+  # 评测服务：评测流程容器化（黄金评测 / 冒烟 / 历史导入），复用 api 镜像。
+  # 归入 profiles: ["eval"]，不随 docker compose up 启动（不新增常驻容器）；
+  # 触发：docker compose run --profile eval --rm eval python -m evals.cli ...（评测结束即退出）。
+  eval:
+    build: *backend-build
+    profiles: ["eval"]
+    environment:
+      <<: *backend-environment
+      EVAL_GIT_COMMIT: ${EVAL_GIT_COMMIT:-unknown}
+      EVAL_DATASET: ${EVAL_DATASET:-/app/eval_data/golden_v1.json}
+      EVAL_REPORT_DIR: ${EVAL_REPORT_DIR:-/app/var/evals}
+      EVAL_RECORD_DB: ${EVAL_RECORD_DB:-true}
+    volumes:
+      - risk-eval-reports:/app/var/evals
+    command: ["python", "-m", "evals.cli", "--help"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      milvus:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: "no"
+    networks:
+      - risk-stack
+
 volumes:
+  risk-eval-reports:
   risk-postgres-data:
   risk-milvus-data:
   risk-seaweedfs-data:

@@ -23,6 +23,9 @@ COPY backend ./backend
 COPY docker ./docker
 # 阶段12：MCP server 配置（MCP_ENABLED=0 默认关闭时不读取，无影响）。
 COPY config ./config
+# 评测数据集（黄金评测 golden_v1.json + manifest，23KB）固化进镜像，
+# 供 eval 服务容器内直接评测（版本与代码一致）；可用 EVAL_DATASET 挂载覆盖。
+COPY DEV-DOC/eval_data ./eval_data
 
 WORKDIR /app/backend
 

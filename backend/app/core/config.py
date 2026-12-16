@@ -89,6 +89,8 @@ class Settings:
         memory_extract_sweep_interval_seconds: 后端兜底扫描间隔（秒）。
         memory_extract_batch_limit: 单次兜底扫描的会话数上限。
         memory_extract_fallback_rule: 提取失败时是否回退规则提取（默认关）。
+        eval_git_commit/eval_dataset/eval_report_dir/eval_record_db: 评测容器化配置
+            （评测代码版本、数据集路径、报告目录、是否写库 eval_runs）。
     """
 
     project_root: Path
@@ -173,6 +175,10 @@ class Settings:
     memory_extract_sweep_interval_seconds: int
     memory_extract_batch_limit: int
     memory_extract_fallback_rule: bool
+    eval_git_commit: str
+    eval_dataset: str
+    eval_report_dir: str
+    eval_record_db: bool
     audit_log_enabled: bool
     audit_log_retention_days: int
     rate_limit_per_minute: int
@@ -336,6 +342,10 @@ class Settings:
             memory_extract_sweep_interval_seconds=_env_int("MEMORY_EXTRACT_SWEEP_INTERVAL_SECONDS", 300),
             memory_extract_batch_limit=_env_int("MEMORY_EXTRACT_BATCH_LIMIT", 50),
             memory_extract_fallback_rule=_env_bool("MEMORY_EXTRACT_FALLBACK_RULE", False),
+            eval_git_commit=_env_value("EVAL_GIT_COMMIT", "unknown"),
+            eval_dataset=_env_value("EVAL_DATASET", ""),
+            eval_report_dir=_env_value("EVAL_REPORT_DIR", "var/evals"),
+            eval_record_db=_env_bool("EVAL_RECORD_DB", True),
             audit_log_enabled=_env_bool("AUDIT_LOG_ENABLED", True),
             audit_log_retention_days=_env_int("AUDIT_LOG_RETENTION_DAYS", 180),
             rate_limit_per_minute=_env_int("RATE_LIMIT_PER_MINUTE", 30),

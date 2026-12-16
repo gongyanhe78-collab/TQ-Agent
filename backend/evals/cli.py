@@ -15,7 +15,7 @@ from .loader import (
     load_manifest,
     verify_manifest,
 )
-from .reports import write_json, write_markdown
+from .reports import report_to_dict, write_json, write_markdown
 from .runners.harness import GATE_THRESHOLDS, EvaluationHarness, offline_fixture_runner
 from .schemas.dataset import EvaluationCaseResult, GoldenCase
 
@@ -206,7 +206,7 @@ def _print_gate(summary: dict[str, float]) -> bool:
 def main() -> int:
     """命令行入口：解析参数并执行评测。"""
     parser = argparse.ArgumentParser(description="黄金评测 Harness")
-    parser.add_argument("--dataset", type=Path, default=DEFAULT_DATASET)
+    parser.add_argument("--dataset", type=Path, default=None)
     parser.add_argument("--manifest", type=Path, default=None)
     parser.add_argument("--offline", action="store_true", help="使用离线固定夹具，不调用真实模型")
     parser.add_argument("--case-id", type=str, default=None)
@@ -217,16 +217,35 @@ def main() -> int:
     parser.add_argument("--gate", action="store_true", help="运行后执行门禁检查，不达标返回非零")
     parser.add_argument("--skip-integrity", action="store_true", help="跳过引用完整性检查")
     parser.add_argument("--no-ragas", action="store_true", help="跳过 Ragas 客观回答指标（默认开启）")
+    parser.add_argument(
+        "--no-record-db", action="store_true", help="评测结束后不写库 eval_runs"
+    )
+    parser.add_argument(
+        "--import-history",
+        action="store_true",
+        help="导入 docs/evals/trends/*.jsonl 历史趋势到 eval_runs 后退出",
+    )
+    parser.add_argument(
+        "--trend-archive",
+        type=Path,
+        default=None,
+        help="历史趋势文件/目录（默认 docs/evals/trends）",
+    )
     args = parser.parse_args()
 
-    if not args.dataset.is_file():
-        print(f"数据集不存在：{args.dataset}")
+    if args.import_history:
+        return _import_history(args)
+
+    dataset_env = os.getenv("EVAL_DATASET", "").strip()
+    dataset = args.dataset or (Path(dataset_env) if dataset_env else DEFAULT_DATASET)
+    if not dataset.is_file():
+        print(f"数据集不存在：{dataset}")
         return 2
-    manifest_path = args.manifest or args.dataset.with_name(
-        args.dataset.stem + "_manifest.json"
+    manifest_path = args.manifest or dataset.with_name(
+        dataset.stem + "_manifest.json"
     )
 
-    dataset = load_dataset(args.dataset)
+    dataset = load_dataset(dataset)
     if manifest_path.is_file():
         manifest = load_manifest(manifest_path)
         problems = verify_manifest(dataset, manifest)
@@ -302,13 +321,99 @@ def main() -> int:
     print(f"report_md={args.output_md}")
     print(f"失败样例数：{len(report.failures)}")
 
+    gate_passed = None
     if args.gate:
-        return 0 if _print_gate(report.summary) else 1
+        gate_passed = _print_gate(report.summary)
+
+    # 评测落库：写 eval_runs（summary + 完整报告 jsonb）；失败仅告警不阻断退出码。
+    record_db = not args.no_record_db and os.getenv(
+        "EVAL_RECORD_DB", "true"
+    ).lower() not in {"0", "false", "no"}
+    if record_db:
+        _record_to_db(
+            report,
+            gate_passed=gate_passed,
+            report_json_path=str(args.output_json),
+            report_md_path=str(args.output_md),
+        )
+
+    if args.gate:
+        return 0 if gate_passed else 1
     return 0
 
 
+def _record_to_db(report: Any, *, gate_passed: bool | None, report_json_path: str, report_md_path: str) -> None:
+    """把评测报告写入 eval_runs；失败仅打印告警，不阻断评测结果。
+
+    参数说明：
+        report: EvaluationReport 对象。
+        gate_passed: 门禁是否达标；未跑门禁为 None。
+        report_json_path/report_md_path: 报告文件路径（可选，写入 DB 供追溯）。
+    """
+    try:
+        from app.core.config import Settings
+        from app.db.base import create_db_engine
+        from app.repositories.eval_repository import save_report
+
+        engine = create_db_engine(Settings.from_env())
+        saved = save_report(
+            engine,
+            report_to_dict(report),
+            mode="golden",
+            gate_passed=gate_passed,
+            report_json_path=report_json_path,
+            report_md_path=report_md_path,
+        )
+        print(f"已写库 eval_runs id={saved.get('id')} recorded_at={saved.get('recorded_at')}")
+    except Exception as exc:  # noqa: BLE001 - 落库失败不阻断评测
+        print(f"警告：评测落库失败（{exc}）")
+
+
+def _import_history(args: argparse.Namespace) -> int:
+    """把历史趋势 JSONL 导入 eval_runs（幂等）。
+
+    参数说明：
+        args: 命令行参数（--trend-archive 指定文件/目录）。
+    返回：
+        0 表示成功；2 表示失败。
+    """
+    try:
+        from app.core.config import Settings
+        from app.db.base import create_db_engine
+        from app.repositories.eval_repository import import_jsonl
+
+        engine = create_db_engine(Settings.from_env())
+        archive = args.trend_archive or Path(
+            os.getenv(
+                "EVAL_TREND_ARCHIVE",
+                str(DEFAULT_DATASET.parents[2] / "docs" / "evals" / "trends"),
+            )
+        )
+        files: list[Path] = []
+        if archive.is_file():
+            files = [archive]
+        elif archive.is_dir():
+            files = sorted(archive.glob("*.jsonl"))
+        total = 0
+        for path in files:
+            count = import_jsonl(engine, path)
+            total += count
+            print(f"导入 {path}: {count} 条")
+        print(f"历史导入完成，共 {total} 条")
+        return 0
+    except Exception as exc:  # noqa: BLE001 - 导入失败返回非零
+        print(f"历史导入失败：{exc}")
+        return 2
+
+
 def _git_commit() -> str:
-    """读取当前 Git 提交短哈希；失败时返回 unknown。"""
+    """读取当前 Git 提交短哈希；失败时返回 unknown。
+
+    EVAL_GIT_COMMIT 环境变量优先（容器内无 .git，由宿主 wrapper 注入）。
+    """
+    env_commit = os.getenv("EVAL_GIT_COMMIT", "").strip()
+    if env_commit:
+        return env_commit
     try:
         import subprocess
 
