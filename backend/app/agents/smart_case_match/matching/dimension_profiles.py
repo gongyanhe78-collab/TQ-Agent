@@ -374,14 +374,6 @@ def legacy_dimension_scores(scores: dict[str, float]) -> tuple[float | None, flo
     return mechanism, intensity
 
 
-def all_supported_metrics() -> list[str]:
-    """返回所有配置中的指标名称，供自然语言解析阶段建立受控词表。"""
-    values: list[str] = []
-    for profile in [GENERIC_PROFILE, *DISASTER_PROFILES.values()]:
-        values.extend(str(value) for value in profile.get("metrics") or [])
-    return list(dict.fromkeys(values))
-
-
 def terminology_profile_context(query: dict[str, Any] | None) -> dict[str, Any]:
     """从现有灾种配置推导术语上下文，避免维护一份不断膨胀的禁用词表。"""
     query = query or {}

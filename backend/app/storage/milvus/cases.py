@@ -1,4 +1,4 @@
-"""个例级向量写入与查询。"""
+"""个例级向量写入与删除。"""
 
 from __future__ import annotations
 
@@ -57,25 +57,6 @@ def insert_case_vectors(
     finally:
         client.close()
     return len(rows)
-
-
-def query_case_vectors(settings: Settings, case_ids: list[str]) -> list[dict]:
-    """按 case_id 查询个例向量元数据。"""
-    normalized = [item for item in dict.fromkeys(case_ids) if item]
-    if not normalized:
-        return []
-    client = build_milvus_client(settings)
-    try:
-        return list(
-            client.query(
-                collection_name=CASE_COLLECTION,
-                filter=f"case_id in {json.dumps(normalized, ensure_ascii=False)}",
-                output_fields=["case_id", "content_type"],
-                limit=1000,
-            )
-        )
-    finally:
-        client.close()
 
 
 def delete_stale_case_vectors(settings: Settings, current_case_ids: list[str]) -> int:

@@ -14,12 +14,12 @@ from app.services.query.models import (
     CountGroup,
     RetrievalResult,
 )
-from app.services.query.qa import (
-    QuestionAnswerAgent,
+from app.services.query.answer_verifier import (
     _contains_reasoning_artifact,
     _extract_final_conclusion,
     verify_answer_against_evidence,
 )
+from app.services.query.qa import QuestionAnswerAgent
 
 
 class _UnavailableChat:
@@ -303,7 +303,7 @@ class TestVerifyAnswerAgainstEvidence(unittest.TestCase):
 
     def test_range_numbers_extract_both_ends(self):
         """“8-10级/50-100mm/0.1~2.5km”应提取区间两端正数，而非 -10/-100 伪影。"""
-        from app.services.query.qa import _measured_numbers
+        from app.services.query.answer_verifier import _measured_numbers
 
         numbers = _measured_numbers("极大风速8-10级，降水50-100mm，能见度0.1~2.5km")
 

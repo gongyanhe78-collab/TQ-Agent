@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
-from functools import wraps
 from typing import Any
 
 import requests
@@ -18,66 +17,18 @@ from app.core.langfuse import (
     attach_request_config,
 )
 from app.core.config_ctx import current_model_resolution_for
-from app.observability.metrics import record_model_call, record_model_variant
-
+from app.services.model_client.chat_parsing import (
+    _breaker_track,
+    _breaker_track_stream,
+    _extract_chat_result,
+    _record_chat_metrics,
+    parse_sse_chunk,
+    parse_sse_delta,
+)
+from app.observability.metrics import record_model_variant
 
 
 # 开放域联网搜索的系统提示：不携带本地知识库上下文，基于联网结果客观回答。
-def _breaker_track(fn: Any) -> Any:
-    """非流式模型调用熔断计数：成功清零连续失败、异常记失败后重抛。
-
-    参数说明：
-        fn: DashScopeChatClient 的模型调用方法。
-    返回：
-        包装后的方法；客户端未注入熔断器时行为不变。
-    """
-
-    @wraps(fn)
-    def wrapper(self: "DashScopeChatClient", *args: Any, **kwargs: Any) -> Any:
-        breaker = getattr(self, "breaker", None)
-        try:
-            result = fn(self, *args, **kwargs)
-        except Exception:
-            if breaker is not None:
-                breaker.record_failure("dashscope")
-            raise
-        if breaker is not None:
-            breaker.record_success("dashscope")
-        return result
-
-    return wrapper
-
-
-def _breaker_track_stream(fn: Any) -> Any:
-    """流式模型调用熔断计数：迭代期间异常记失败，正常耗尽记成功。
-
-    参数说明：
-        fn: DashScopeChatClient 的流式模型调用方法。
-    返回：
-        包装后的生成器方法；客户端未注入熔断器时行为不变。
-    """
-
-    @wraps(fn)
-    def wrapper(self: "DashScopeChatClient", *args: Any, **kwargs: Any) -> Iterator[Any]:
-        gen = fn(self, *args, **kwargs)
-        breaker = getattr(self, "breaker", None)
-
-        def wrapped() -> Iterator[Any]:
-            try:
-                for item in gen:
-                    yield item
-            except Exception:
-                if breaker is not None:
-                    breaker.record_failure("dashscope")
-                raise
-            if breaker is not None:
-                breaker.record_success("dashscope")
-
-        return wrapped()
-
-    return wrapper
-
-
 _GENERAL_CHAT_SYSTEM_PROMPT = (
     "你是一个气象与通用知识助手。用户的问题与本地气象知识库（山西省历史灾害个例、"
     "统计、相似个例、图件）无关时，请基于联网搜索结果客观、简洁地回答；"
@@ -594,101 +545,3 @@ class DashScopeChatClient:
         )
         self._raise_for_status(response)
         return response.json()
-
-
-def _extract_chat_result(payload: dict[str, Any]) -> tuple[str, list[Any], dict[str, Any]]:
-    """从 OpenAI 兼容响应中提取 (content, tool_calls, usage)。
-
-    参数说明：
-        payload: chat 接口响应 JSON。
-    返回：
-        (正文文本, 原始 tool_calls 列表, usage 字典)；无 choices 时正文为空串、列表为空。
-    """
-    usage = payload.get("usage") or {}
-    choices = payload.get("choices") or []
-    if not choices:
-        return "", [], usage
-    message = choices[0].get("message") or {}
-    tool_calls = message.get("tool_calls") or []
-    return str(message.get("content") or ""), tool_calls, usage
-
-
-def _record_chat_metrics(usage: dict[str, Any] | None) -> None:
-    """把模型调用和可用 token 用量写入本地指标。"""
-    values = usage or {}
-    record_model_call(
-        "chat",
-        input_tokens=int(
-            values.get("input_tokens")
-            or values.get("prompt_tokens")
-            or 0
-        ),
-        output_tokens=int(
-            values.get("output_tokens")
-            or values.get("completion_tokens")
-            or 0
-        ),
-    )
-
-
-def parse_sse_delta(raw_line: bytes | str) -> str:
-    """从 OpenAI 兼容 SSE 行中解析回答增量。
-
-    参数说明：
-        raw_line: 原始 SSE 行，可为 bytes 或 str。
-    返回：
-        文本增量；注释、空行、[DONE] 或异常结构返回空字符串。
-    """
-    if isinstance(raw_line, bytes):
-        line = raw_line.decode("utf-8", errors="replace").strip()
-    else:
-        line = str(raw_line).strip()
-    if not line.startswith("data:"):
-        return ""
-    payload_text = line[5:].strip()
-    if not payload_text or payload_text == "[DONE]":
-        return ""
-    try:
-        payload: dict[str, Any] = json.loads(payload_text)
-    except json.JSONDecodeError:
-        return ""
-    choices = payload.get("choices") or []
-    if not choices:
-        return ""
-    delta = choices[0].get("delta") or {}
-    content = delta.get("content")
-    return str(content or "")
-
-def parse_sse_chunk(raw_line: bytes | str) -> dict[str, Any] | None:
-    """从 OpenAI 兼容 SSE 行中解析流式增量块（含文本与 tool_calls 片段）。
-
-    参数说明：
-        raw_line: 原始 SSE 行，可为 bytes 或 str。
-    返回：
-        {"content": 文本增量, "tool_calls": 工具调用片段列表或 None,
-         "usage": 用量或 None, "finish_reason": 结束原因或 None}；
-        注释、空行、[DONE] 或异常结构返回 None。
-    """
-    if isinstance(raw_line, bytes):
-        line = raw_line.decode("utf-8", errors="replace").strip()
-    else:
-        line = str(raw_line).strip()
-    if not line.startswith("data:"):
-        return None
-    payload_text = line[5:].strip()
-    if not payload_text or payload_text == "[DONE]":
-        return None
-    try:
-        payload: dict[str, Any] = json.loads(payload_text)
-    except json.JSONDecodeError:
-        return None
-    choices = payload.get("choices") or []
-    if not choices:
-        return {"content": "", "tool_calls": None, "usage": None, "finish_reason": None}
-    delta = choices[0].get("delta") or {}
-    return {
-        "content": str(delta.get("content") or ""),
-        "tool_calls": delta.get("tool_calls"),
-        "usage": payload.get("usage"),
-        "finish_reason": choices[0].get("finish_reason"),
-    }

@@ -10,31 +10,17 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 from datetime import date
-from pathlib import Path
 from typing import Optional
-
-import requests
-from dotenv import load_dotenv
 
 from .disaster_profile import profile_for_disasters
 from .chunking import metric_source_text
+from .llm_transport import chat_json_completion as _chat
+from .llm_transport import has_dashscope_api_key
 from .metrics_parser import extract_metrics
 from .models import CaseMetricValue, ParsedCase
 from .taxonomy import METRIC_DEFINITIONS
-
-# 项目根目录（backend/app/domain 上溯三级），加载根目录 .env。
-_PROJECT_ROOT = Path(__file__).resolve().parents[3]
-load_dotenv(_PROJECT_ROOT / ".env")
-
-_BASE_URL = os.getenv("DASHSCOPE_BASE_URL", "").rstrip("/")
-_CHAT_MODEL = os.getenv("DASHSCOPE_CHAT_MODEL", "qwen3.7-flash")
-_API_KEY = os.getenv("DASHSCOPE_API_KEY", "")
-
-# 抽取结果最大 token（qwen3.7-flash 上下文充足，输出指标列表）。
-_MAX_TOKENS = 6000
 
 
 def extract_metrics_hybrid(case: ParsedCase, use_llm: bool = True) -> list[CaseMetricValue]:
@@ -48,7 +34,7 @@ def extract_metrics_hybrid(case: ParsedCase, use_llm: bool = True) -> list[CaseM
     """
     body = metric_source_text(case)
     rule_metrics = extract_metrics(body)
-    if not use_llm or not _API_KEY or not body:
+    if not use_llm or not has_dashscope_api_key() or not body:
         return rule_metrics
     try:
         prompt = build_prompt(case, body)
@@ -128,32 +114,6 @@ def build_prompt(case: ParsedCase, body: str) -> str:
   ]
 {"}"}
 """
-
-
-def _chat(messages: list[dict], temperature: float = 0.1) -> str:
-    """调用 DashScope OpenAI 兼容接口，返回助手文本。
-
-    参数说明：
-        messages: OpenAI 消息列表。
-        temperature: 采样温度（抽取任务用低温度保证稳定）。
-    返回：
-        助手返回的文本内容。
-    """
-    resp = requests.post(
-        f"{_BASE_URL}/chat/completions",
-        headers={"Authorization": f"Bearer {_API_KEY}", "Content-Type": "application/json"},
-        json={
-            "model": _CHAT_MODEL,
-            "messages": messages,
-            "temperature": temperature,
-            "max_tokens": _MAX_TOKENS,
-            "response_format": {"type": "json_object"},
-        },
-        timeout=180,
-    )
-    resp.raise_for_status()
-    data = resp.json()
-    return data["choices"][0]["message"]["content"]
 
 
 def parse_llm_response(content: str) -> list[CaseMetricValue]:

@@ -17,7 +17,7 @@ from sqlalchemy import create_engine, event
 from app.db.base import Base, utc_now
 from app.db.models import ChatSession, Message
 from app.db.repositories import AuthRepository
-from app.repositories.memory_repository import MemoryRepository
+from app.db.memory_repository import MemoryRepository
 from app.services.profile_extract_tasks import ProfileExtractionTaskService
 from app.services.profile_extractor import ProfileExtractionResult
 
@@ -108,7 +108,7 @@ class ProfileExtractionTaskServiceTestCase(unittest.TestCase):
 
     def _message_ids(self, session_id: str) -> list[int]:
         """读取会话全部消息编号（升序）。"""
-        from sqlalchemy import func, select
+        from sqlalchemy import select
 
         with self.engine.connect() as conn:
             rows = conn.execute(

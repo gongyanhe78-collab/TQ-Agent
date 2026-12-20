@@ -1,50 +1,26 @@
-"""记录评测趋势：把评测报告摘要追加到 docs/evals/trends/real-evaluation-trends.jsonl。"""
+"""趋势记录脚本入口（薄封装）。
+
+核心实现位于 backend/evals/trends.py，保留本脚本保证既有命令可用。
+"""
 from __future__ import annotations
 
-import argparse
-import json
-from datetime import datetime, timezone
+import sys
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-TREND_FILE = PROJECT_ROOT / "docs" / "evals" / "trends" / "real-evaluation-trends.jsonl"
+sys.path.insert(0, str(PROJECT_ROOT / "backend"))
 
+from evals.trends import DEFAULT_TREND_FILE, record, record_trend_main  # noqa: E402
 
-def record(report_path: Path, trend_path: Path) -> int:
-    """把报告摘要追加为一行 JSONL。
+# 兼容旧模块常量名。
+TREND_FILE = DEFAULT_TREND_FILE
 
-    参数说明：
-        report_path: 评测报告 JSON 路径。
-        trend_path: 趋势文件路径（父目录自动创建）。
-    返回：
-        0 表示成功；2 表示报告缺失。
-    """
-    if not report_path.is_file():
-        print(f"评测报告不存在：{report_path}")
-        return 2
-    payload = json.loads(report_path.read_text(encoding="utf-8"))
-    entry = {
-        "recorded_at": datetime.now(timezone.utc).isoformat(),
-        "dataset_version": payload.get("dataset_version"),
-        "git_commit": payload.get("git_commit"),
-        "real_model": payload.get("real_model"),
-        "summary": payload.get("summary") or {},
-        "failure_count": len(payload.get("failures") or []),
-    }
-    trend_path.parent.mkdir(parents=True, exist_ok=True)
-    with trend_path.open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
-    print(f"已记录到 {trend_path}")
-    return 0
+__all__ = ["TREND_FILE", "record", "main"]
 
 
 def main() -> int:
-    """命令行入口。"""
-    parser = argparse.ArgumentParser(description="记录评测趋势")
-    parser.add_argument("--report", type=Path, default=Path(".tmp/eval-report.json"))
-    parser.add_argument("--trend", type=Path, default=TREND_FILE)
-    args = parser.parse_args()
-    return record(args.report, args.trend)
+    """命令行入口（委托给 evals.trends）。"""
+    return record_trend_main()
 
 
 if __name__ == "__main__":

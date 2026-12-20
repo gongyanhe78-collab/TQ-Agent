@@ -142,24 +142,6 @@ async def stream_query(
     )
 
 
-def _encode_sse(
-    events: Iterator[dict[str, Any]],
-    request_id: str = "",
-) -> Iterator[str]:
-    """把问答事件编码为浏览器可消费的 SSE 文本，每个事件注入贯穿 request_id。
-
-    参数说明：
-        events: QuestionAnswerAgent 产生的 retrieval/delta/done 事件。
-        request_id: HTTP 请求贯穿 ID，注入每个事件供前端逐步展示 trace。
-    """
-    for event in events:
-        if request_id:
-            event = {**event, "request_id": request_id}
-        event_type = str(event.get("type") or "message")
-        data = json.dumps(event, ensure_ascii=False, separators=(",", ":"))
-        yield f"event: {event_type}\ndata: {data}\n\n"
-
-
 async def _encode_sse_async(
     events: Iterator[dict[str, Any]],
     request_id: str,

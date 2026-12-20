@@ -185,7 +185,7 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
     )
 
     # ---- P4 长期记忆：Redis 画像缓存 + PG 权威 + Milvus 可重建索引。 ----
-    from app.repositories.memory_repository import MemoryRepository
+    from app.db.memory_repository import MemoryRepository
     from app.services.memory_service import MemoryService
     from app.services.vector.milvus_memory_store import MilvusMemoryStore
     milvus_memory_store = MilvusMemoryStore(resolved)

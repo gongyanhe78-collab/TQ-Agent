@@ -21,7 +21,7 @@ from app.api.routes.admin import router as admin_router
 from app.core.config import Settings
 from app.db.base import Base
 from app.db.repositories import AuthRepository
-from app.repositories.memory_repository import MemoryRepository
+from app.db.memory_repository import MemoryRepository
 from app.services.memory_service import MemoryService
 
 

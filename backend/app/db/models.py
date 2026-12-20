@@ -19,7 +19,6 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
-    BigInteger,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -223,29 +222,6 @@ class ProfileExtractionCursor(Base):
     last_message_id: Mapped[int] = mapped_column(Integer, default=0)
     status: Mapped[str] = mapped_column(String(16), default="idle")
     extracted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
-
-
-class MemorySummary(Base):
-    """会话长期摘要归档（可选表；短期记忆主状态由 session_agent_states 承载）。"""
-
-    __tablename__ = "memory_summaries"
-
-    summary_id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    user_id: Mapped[str] = mapped_column(
-        String(36),
-        ForeignKey("users.user_id", ondelete="CASCADE"),
-        index=True,
-    )
-    session_id: Mapped[str] = mapped_column(
-        String(36),
-        ForeignKey("sessions.session_id", ondelete="CASCADE"),
-        index=True,
-    )
-    summary: Mapped[str] = mapped_column(Text)
-    covered_message_id: Mapped[int] = mapped_column(Integer, default=0)
-    version: Mapped[int] = mapped_column(Integer, default=1)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 

@@ -14,11 +14,9 @@ from fastapi.staticfiles import StaticFiles
 
 from app.api.routes.auth import router as auth_router
 from app.api.routes.query import router as query_router
-from app.api.routes.sessions import (
-    share_router,
-    reports_router,
-    router as sessions_router,
-)
+from app.api.routes.reports import reports_router
+from app.api.routes.sessions import router as sessions_router
+from app.api.routes.shares import share_router
 from app.api.routes.memories import router as memories_router
 from app.api.routes.admin import router as admin_router
 from app.api.routes.prompts import router as prompts_router

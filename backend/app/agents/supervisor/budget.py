@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from enum import Enum
 from typing import Any
 
@@ -77,30 +76,6 @@ class BudgetTermination(Exception):
     def termination_reason(self) -> str:
         """返回可直接写入响应与审计的固定字符串。"""
         return self.reason.value
-
-
-@dataclass(slots=True)
-class SubtaskExecutionState:
-    """单个子 Agent 任务的执行状态快照。
-
-    参数说明：
-        subtask_id: 子任务唯一标识。
-        agent_id: 子 Agent 标识。
-        status: 状态（running / completed / insufficient / failed / cancelled）。
-        termination_reason: 终止原因字符串。
-        model_calls: 已消耗的模型调用数。
-        tool_calls: 已消耗的工具调用数。
-        elapsed_ms: 执行耗时（毫秒）。
-    """
-
-    subtask_id: str = ""
-    agent_id: str = ""
-    status: str = "running"
-    termination_reason: str = ""
-    model_calls: int = 0
-    tool_calls: int = 0
-    elapsed_ms: int = 0
-    started_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
 
 @dataclass(slots=True)

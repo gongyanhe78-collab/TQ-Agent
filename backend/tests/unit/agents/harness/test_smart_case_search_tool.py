@@ -47,8 +47,8 @@ class TestSmartCaseMatchSearchTool(unittest.TestCase):
 
     def test_accepts_metric_descriptions_arg(self) -> None:
         """LLM 按 schema 传入 metric_descriptions 时不应崩溃，字段应透传到请求。"""
-        with patch("app.agents.harness.deep_agents_runtime.SmartCaseMatchAgent") as agent_cls, \
-             patch("app.agents.harness.deep_agents_runtime.PgMilvusDataStore") as _store_cls:
+        with patch("app.agents.harness.runtime_tools.SmartCaseMatchAgent") as agent_cls, \
+             patch("app.agents.harness.runtime_tools.PgMilvusDataStore") as _store_cls:
             tool = self._tool()
             result = tool.invoke({
                 "raw_query": "晋东南极端暖区暴雨",
@@ -66,8 +66,8 @@ class TestSmartCaseMatchSearchTool(unittest.TestCase):
 
     def test_without_metric_descriptions_defaults_empty(self) -> None:
         """不传 metric_descriptions 时默认空 dict，行为与修复前一致。"""
-        with patch("app.agents.harness.deep_agents_runtime.SmartCaseMatchAgent") as agent_cls, \
-             patch("app.agents.harness.deep_agents_runtime.PgMilvusDataStore") as _store_cls:
+        with patch("app.agents.harness.runtime_tools.SmartCaseMatchAgent") as agent_cls, \
+             patch("app.agents.harness.runtime_tools.PgMilvusDataStore") as _store_cls:
             tool = self._tool()
             tool.invoke({"raw_query": "晋南暴雨有没有类似历史过程"})
             request = agent_cls.return_value.run.call_args.args[0]
@@ -77,8 +77,8 @@ class TestSmartCaseMatchSearchTool(unittest.TestCase):
         """schema 含 progress_id 且带默认值，langchain 会把它补进 kwargs；
         函数签名缺失该参数会导致任意调用崩溃（unexpected keyword argument），
         此处锁定签名已补齐 progress_id 并能透传。"""
-        with patch("app.agents.harness.deep_agents_runtime.SmartCaseMatchAgent") as agent_cls, \
-             patch("app.agents.harness.deep_agents_runtime.PgMilvusDataStore") as _store_cls:
+        with patch("app.agents.harness.runtime_tools.SmartCaseMatchAgent") as agent_cls, \
+             patch("app.agents.harness.runtime_tools.PgMilvusDataStore") as _store_cls:
             tool = self._tool()
             # 即使输入里没有 progress_id，langchain 也会按 schema 默认值补传。
             tool.invoke({"raw_query": "晋东南极端暖区暴雨"})
@@ -193,8 +193,8 @@ class TestToolReturnsTrimmedResult(unittest.TestCase):
     def test_invoke_returns_trimmed_matched_cases(self) -> None:
         """工具返回的 matched_cases 应已裁掉图片/维度诊断字段。"""
         full = TestTrimScmResultForAgent()._full_result()
-        with patch("app.agents.harness.deep_agents_runtime.SmartCaseMatchAgent") as agent_cls, \
-             patch("app.agents.harness.deep_agents_runtime.PgMilvusDataStore") as _store_cls:
+        with patch("app.agents.harness.runtime_tools.SmartCaseMatchAgent") as agent_cls, \
+             patch("app.agents.harness.runtime_tools.PgMilvusDataStore") as _store_cls:
             agent_cls.return_value.run.return_value.model_dump.return_value = full
             tool = self._tool()
             result = tool.invoke({"raw_query": "晋东南暖区暴雨"})
@@ -229,8 +229,8 @@ class TestSmartCaseMatchSearchToolProgressBridge(unittest.TestCase):
             captured.append(snapshot)
 
         self._token = set_progress_sink(on_progress)
-        with patch("app.agents.harness.deep_agents_runtime.SmartCaseMatchAgent") as agent_cls, \
-             patch("app.agents.harness.deep_agents_runtime.PgMilvusDataStore") as _store_cls:
+        with patch("app.agents.harness.runtime_tools.SmartCaseMatchAgent") as agent_cls, \
+             patch("app.agents.harness.runtime_tools.PgMilvusDataStore") as _store_cls:
             tools = build_runtime_tools(
                 _settings(),
                 embedding_client=MagicMock(),
@@ -247,8 +247,8 @@ class TestSmartCaseMatchSearchToolProgressBridge(unittest.TestCase):
     def test_without_sink_passes_none(self) -> None:
         """未设置上下文 sink 时透传 None，工具不应崩溃。"""
         self._token = set_progress_sink(None)
-        with patch("app.agents.harness.deep_agents_runtime.SmartCaseMatchAgent") as agent_cls, \
-             patch("app.agents.harness.deep_agents_runtime.PgMilvusDataStore") as _store_cls:
+        with patch("app.agents.harness.runtime_tools.SmartCaseMatchAgent") as agent_cls, \
+             patch("app.agents.harness.runtime_tools.PgMilvusDataStore") as _store_cls:
             tools = build_runtime_tools(
                 _settings(),
                 embedding_client=MagicMock(),

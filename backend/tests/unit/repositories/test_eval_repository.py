@@ -7,7 +7,6 @@ import json
 import sys
 import tempfile
 import unittest
-from datetime import UTC, datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
@@ -15,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from sqlalchemy import create_engine
 
 from app.db.base import Base
-from app.repositories.eval_repository import import_jsonl, list_recent, save_report
+from app.db.eval_repository import import_jsonl, list_recent, save_report
 
 
 def _report_dict(**overrides: object) -> dict:

@@ -61,20 +61,3 @@ def insert_chunk_vectors(
     return len(rows)
 
 
-def query_chunk_vectors(settings: Settings, case_codes: list[str]) -> list[dict]:
-    """按 case_code 查询已写入的文本块向量元数据。"""
-    normalized = [code for code in dict.fromkeys(case_codes) if code]
-    if not normalized:
-        return []
-    client = build_milvus_client(settings)
-    try:
-        return list(
-            client.query(
-                collection_name=CHUNK_COLLECTION,
-                filter=f"case_code in {json.dumps(normalized, ensure_ascii=False)}",
-                output_fields=["chunk_id", "case_code", "title"],
-                limit=10000,
-            )
-        )
-    finally:
-        client.close()

@@ -23,7 +23,7 @@ from app.core.config import Settings
 from app.db.base import Base
 from app.db.repositories import AuthRepository
 from app.db.session_repository import SqlAlchemySessionStore
-from app.repositories.memory_repository import MemoryRepository
+from app.db.memory_repository import MemoryRepository
 from app.security.tokens import AccessTokenService
 from app.services.auth_service import AuthService
 from app.services.memory_service import MemoryService

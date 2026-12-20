@@ -1,10 +1,10 @@
-"""A2A 协议单元测试：任务/结果消息与 AgentCard 序列化。"""
+"""A2A 协议单元测试：任务与结果消息序列化。"""
 
 from __future__ import annotations
 
 import unittest
 
-from app.agents.protocol import AgentCard, ResultMessage, SubAgentStatus, TaskMessage
+from app.agents.protocol import ResultMessage, SubAgentStatus, TaskMessage
 
 
 class TestTaskMessage(unittest.TestCase):
@@ -59,24 +59,6 @@ class TestResultMessage(unittest.TestCase):
         self.assertEqual(run["agent_id"], "milvus_agent")
         self.assertEqual(run["reflection"], "已检索到站点级原文")
         self.assertEqual(run["elapsed_ms"], 34)
-
-
-class TestAgentCard(unittest.TestCase):
-    """AgentCard 能力描述与序列化。"""
-
-    def test_to_dict(self) -> None:
-        """卡片字典包含调度所需全部字段。"""
-        card = AgentCard(
-            agent_id="pg_agent",
-            display_name="PG 子 Agent",
-            description="结构化检索",
-            tools=("pg_find_cases",),
-            budget_hint=2,
-        )
-        data = card.to_dict()
-        self.assertEqual(data["agent_id"], "pg_agent")
-        self.assertEqual(data["budget_hint"], 2)
-        self.assertIn("pg_find_cases", data["tools"])
 
 
 if __name__ == "__main__":

@@ -17,6 +17,7 @@ from app.domain import (
     parse_pdf_text,
     parse_pdf_warnings,
 )
+from app.services.model_client.embedding import DashScopeEmbeddingClient
 from app.storage.initializer import initialize_storage
 from app.storage.milvus.chunks import (
     delete_chunk_vectors,
@@ -38,7 +39,6 @@ from app.storage.postgres.warning_repository import (
     link_case_warnings,
 )
 
-from .embedding import DashScopeEmbeddingClient
 from .case_embedding import build_case_embeddings
 from .images import build_images_for_pdf
 from .metric_review import generate_metric_reviews

@@ -58,7 +58,7 @@ class AbDeepAgentRouterTest(unittest.TestCase):
         """分桶为 A 时返回 A 版，不构建 B。"""
         router = self._router(template={"ab_bucket": "A", "version": 1})
         with patch(
-            "app.agents.harness.deep_agents_runtime.build_production_agent"
+            "app.agents.harness.ab_router.build_production_agent"
         ) as builder:
             bucket, agent = router.get_agent("req-1")
         self.assertEqual(bucket, "A")
@@ -71,7 +71,7 @@ class AbDeepAgentRouterTest(unittest.TestCase):
             "ab_bucket": "B", "version": 2, "content": "B 版提示词",
         })
         with patch(
-            "app.agents.harness.deep_agents_runtime.build_production_agent",
+            "app.agents.harness.ab_router.build_production_agent",
             return_value=_FakeAgent("B"),
         ) as builder:
             bucket1, agent1 = router.get_agent("req-b")
@@ -87,7 +87,7 @@ class AbDeepAgentRouterTest(unittest.TestCase):
         """不同 B 版本分别构建并缓存，不互相覆盖。"""
         router = self._router()
         with patch(
-            "app.agents.harness.deep_agents_runtime.build_production_agent",
+            "app.agents.harness.ab_router.build_production_agent",
             side_effect=lambda *args, **kwargs: _FakeAgent(f"B-{kwargs.get('system_prompt')}"),
         ) as builder:
             router._prompt_resolver.template = {

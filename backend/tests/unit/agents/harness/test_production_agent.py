@@ -314,7 +314,7 @@ class TestSharedClientWiring(unittest.TestCase):
         rerank = object()
 
         with patch(
-            "app.agents.harness.deep_agents_runtime.build_runtime_tools",
+            "app.agents.harness.factory.build_runtime_tools",
             return_value=_fake_tools(),
         ) as mock_build:
             build_production_agent(

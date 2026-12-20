@@ -14,7 +14,7 @@ from sqlalchemy import create_engine, event
 
 from app.db.base import Base
 from app.db.repositories import AuthRepository
-from app.repositories.memory_repository import MemoryRepository
+from app.db.memory_repository import MemoryRepository
 from app.services.memory_service import MemoryService
 from app.storage.redis.client import RedisClient
 from tests.unit.storage.test_redis_client import _FakeRedis

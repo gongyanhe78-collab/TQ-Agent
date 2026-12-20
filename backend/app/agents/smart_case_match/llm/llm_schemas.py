@@ -1,8 +1,6 @@
 """相似个例各类 LLM 任务的严格输出协议。"""
 from __future__ import annotations
 
-from typing import Any
-
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, StrictStr
 
 # 逐例提炼只有这两种来源可进入跨个例综合，节点、模型服务和审计共用同一口径。
@@ -20,25 +18,6 @@ class EnumEvidence(StrictLlmModel):
 
     value: StrictStr
     evidence: StrictStr = ""
-
-
-class NaturalQueryOutput(StrictLlmModel):
-    """自然语言解析模型的完整输出。"""
-
-    process_name: StrictStr = ""
-    date_expression: StrictStr = ""
-    date_evidence: StrictStr = ""
-    # 保留旧字段用于兼容历史模型输出；最终精确日期始终由规则层重新计算。
-    start_date: StrictStr = ""
-    end_date: StrictStr = ""
-    date: StrictStr = ""
-    disaster_types: list[EnumEvidence] = Field(default_factory=list)
-    affected_areas: list[EnumEvidence] = Field(default_factory=list)
-    observation_description: StrictStr = ""
-    circulation_description: StrictStr = ""
-    intensity_description: StrictStr = ""
-    metric_descriptions: dict[StrictStr, StrictStr] = Field(default_factory=dict)
-    raw_query: StrictStr = ""
 
 
 class CandidateAssessment(StrictLlmModel):
@@ -109,16 +88,3 @@ class ForecastSynthesisOutput(StrictLlmModel):
 
     forecast_summary: ForecastSummaryOutput
     forecast_tips: list[ForecastTipOutput] = Field(default_factory=list)
-
-
-def normalize_legacy_enum_items(value: Any) -> list[dict[str, str]]:
-    """兼容旧模型的字符串数组，但统一转换后再进入严格协议校验。"""
-    if not isinstance(value, list):
-        return []
-    result = []
-    for item in value:
-        if isinstance(item, str):
-            result.append({"value": item, "evidence": ""})
-        elif isinstance(item, dict):
-            result.append(item)
-    return result

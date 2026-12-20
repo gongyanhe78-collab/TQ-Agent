@@ -14,7 +14,7 @@ from sqlalchemy import create_engine, event
 
 from app.db.base import Base
 from app.db.repositories import AuthRepository
-from app.repositories.memory_repository import MemoryRepository
+from app.db.memory_repository import MemoryRepository
 
 
 class MemoryRepositoryTestCase(unittest.TestCase):

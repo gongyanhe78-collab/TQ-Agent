@@ -7,12 +7,25 @@
 """
 from __future__ import annotations
 
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
 # 固定返回数量：相似度最高的 3 个。
 TOP_N = 3
+
+# 相似个例匹配子 Agent 的能力说明，供 Deep Agents 调度提示使用。
+SMART_CASE_MATCH_DESCRIPTION = (
+    "仅当用户描述的是【不在知识库中的当前/新发生灾害过程】"
+    "（实况/环流/强度描述，知识库预检未命中、问题无具体库内日期锚点）"
+    "并要求分析、预警、预报或参考时，才从历史个例库中选出相似度最高的 "
+    "3 个历史个例，输出匹配理由、逐例参考经验、关键差异、历史证据与"
+    "跨个例综合预报/预警提示。"
+    "若该过程已在知识库预检命中（如用户给出库内已有具体日期/个例名称），"
+    "不要调用本 Agent，直接做库内分析。"
+    "触发场景：当前/新过程实况描述 + 帮我分析 / 作出预警 / 怎么做预报 / "
+    "有没有类似过程 / 像哪次 / 历史参考。"
+)
 
 
 class SmartCaseMatchRequest(BaseModel):
@@ -54,13 +67,6 @@ class SmartCaseMatchRequest(BaseModel):
         ):
             raise ValueError("请至少填写灾害类型、影响区域或过程日期")
         return self
-
-
-class NaturalLanguageMatchRequest(BaseModel):
-    """聊天页面提交的单轮自然语言过程描述（阶段二 SSE 用）。"""
-
-    message: str = Field(min_length=2, max_length=6000, description="自然语言天气过程描述")
-    progress_id: str = Field(default="", max_length=80, description="页面进度跟踪编号")
 
 
 class SmartCaseMatchResponse(BaseModel):
@@ -115,28 +121,3 @@ class SmartCaseMatchStructuredReply(BaseModel):
     warnings: list[str] = Field(default_factory=list, description="警告信息列表")
 
 
-class SmartCaseState(TypedDict, total=False):
-    """LangGraph 节点之间传递的内部状态。
-
-    total=False 表示所有字段均为可选；各节点只读写自己关心的字段。
-    运行时是普通 dict，不做校验；节点状态通过 Langfuse observation 落盘。
-    """
-
-    run_id: str
-    client_progress_id: str
-    request: dict[str, Any]
-    query: dict[str, Any]
-    all_cases: list[dict[str, Any]]
-    candidate_cases: list[dict[str, Any]]
-    scored_cases: list[dict[str, Any]]
-    selected_cases: list[dict[str, Any]]
-    candidate_rank_audit: dict[str, Any]
-    enriched_cases: list[dict[str, Any]]
-    case_references: list[dict[str, Any]]
-    forecast_summary: dict[str, Any]
-    forecast_tips: list[dict[str, Any]]
-    final_output: dict[str, Any]
-    warnings: list[str]
-    # Langfuse 埋点用的节点状态快照（不随响应返回）。
-    node_status: dict[str, Any]
-    deadline_monotonic: float | None

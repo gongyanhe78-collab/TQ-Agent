@@ -10,6 +10,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from app.services.report_export.conversation_report import ConversationReportBuilder
+from app.services.report_export.report_html import _inline_html, _parse_markdown
+from app.services.report_export.report_pdf import _inline_to_rl
 from app.services.report_export.report_title import report_title
 
 SAMPLE_ANSWER = """## 2025年7月山西暴雨过程分析
@@ -85,7 +87,7 @@ class TestConversationReportBuilder(unittest.TestCase):
 
     def test_parse_markdown_blocks(self) -> None:
         """解析出标题/表格/列表/引用块，保持顺序。"""
-        blocks = ConversationReportBuilder._parse_markdown(SAMPLE_ANSWER)
+        blocks = _parse_markdown(SAMPLE_ANSWER)
         types = [block["type"] for block in blocks]
         self.assertIn("heading", types)
         self.assertIn("table", types)
@@ -97,7 +99,7 @@ class TestConversationReportBuilder(unittest.TestCase):
 
     def test_inline_to_rl_underscore_not_italic(self) -> None:
         """粗体内含下划线的术语不再生成交叉嵌套标签（A-1 根治）。"""
-        result = ConversationReportBuilder._inline_to_rl(
+        result = _inline_to_rl(
             "晴雨预报以 **CMA_GD** 最优；全球模式中 **ECMWF 优于 CMA_GFS**；"
         )
         self.assertIn("<b>CMA_GD</b>", result)
@@ -117,7 +119,7 @@ class TestConversationReportBuilder(unittest.TestCase):
 
     def test_inline_html_underscore_not_italic(self) -> None:
         """浏览器后端的 HTML 版同样不把下划线当斜体。"""
-        result = ConversationReportBuilder._inline_html(
+        result = _inline_html(
             "**CMA_GD** 与 **CMA_GFS** 对比"
         )
         self.assertIn("<strong>CMA_GD</strong>", result)

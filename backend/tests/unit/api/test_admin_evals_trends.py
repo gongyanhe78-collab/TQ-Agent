@@ -21,7 +21,7 @@ from app.api.dependencies import get_services
 from app.api.routes.admin import router as admin_router
 from app.core.config import Settings
 from app.db.base import Base
-from app.repositories.eval_repository import save_report
+from app.db.eval_repository import save_report
 
 _ADMIN = {"user_id": "admin-1", "username": "admin_demo", "role": "admin", "status": "active"}
 _USER = {"user_id": "user-1", "username": "normal", "role": "user", "status": "active"}

@@ -124,7 +124,7 @@ def eval_trends(
     engine = getattr(services, "engine", None)
     if engine is not None:
         try:
-            from app.repositories.eval_repository import list_recent
+            from app.db.eval_repository import list_recent
 
             records = list_recent(engine, limit=limit)
             if records:

@@ -7,10 +7,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
-from app.agents.smart_case_match.matching.matching import (
-    add_semantic_scores,
-    normalize_query,
-)
+from app.agents.smart_case_match.matching.normalize import normalize_query
+from app.agents.smart_case_match.matching.scoring import add_semantic_scores
 from app.agents.smart_case_match.matching.semantic_rerank import rerank_semantic_hits
 
 from .fakes import FakeDataStore, FakeEmbeddingClient, FakeRerankClient

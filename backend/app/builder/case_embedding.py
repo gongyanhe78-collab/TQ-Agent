@@ -4,12 +4,11 @@ from __future__ import annotations
 
 from app.core.config import Settings
 from app.domain.models import CaseMetricValue, ParsedCase
+from app.services.model_client.embedding import DashScopeEmbeddingClient
 from app.storage.milvus.cases import (
     delete_case_vectors,
     insert_case_vectors,
 )
-
-from .embedding import DashScopeEmbeddingClient
 
 
 def build_case_profile_text(parsed_case: ParsedCase) -> str:

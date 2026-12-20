@@ -15,7 +15,6 @@ from .taxonomy import (
     AREA_ALIASES,
     PROVINCE_ALIASES,
     SHANXI_CITIES,
-    expand_area,
 )
 
 # 文本片段分隔符：中文顿号、逗号、分号、句号与空白。
@@ -65,22 +64,3 @@ def parse_warning_cities(area_text: str) -> set[str]:
     return cities
 
 
-def expand_case_cities(region_names: list[str]) -> set[str]:
-    """把过程区域名称列表展开为 11 市集合（含全省覆盖）。
-
-    参数说明：
-        region_names: case_region 的规范区域名称列表，
-            如 ["山西", "晋北", "太原"] 或 ["晋中"]。
-    返回：
-        覆盖的 11 市名集合；无法识别时返回空集。
-    """
-    cities: set[str] = set()
-    for name in region_names or []:
-        expanded = expand_area(str(name).strip())
-        if expanded:
-            cities.update(expanded)
-            continue
-        # 兜底：原文里出现城市名（如自定义区域标签）。
-        city_hits = [city for city in SHANXI_CITIES if city in str(name)]
-        cities.update(city_hits)
-    return cities

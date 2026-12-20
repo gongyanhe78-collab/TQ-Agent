@@ -11,24 +11,14 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 from datetime import date, datetime
-from pathlib import Path
 from typing import Optional
 
-import requests
-from dotenv import load_dotenv
-
+from .llm_transport import chat_json_completion as _chat
+from .llm_transport import has_dashscope_api_key
 from .models import Warning
-
-# 项目根目录（backend/app/domain 上溯三级），加载根目录 .env。
-_PROJECT_ROOT = Path(__file__).resolve().parents[3]
-load_dotenv(_PROJECT_ROOT / ".env")
-
-_BASE_URL = os.getenv("DASHSCOPE_BASE_URL", "").rstrip("/")
-_CHAT_MODEL = os.getenv("DASHSCOPE_CHAT_MODEL", "qwen3.7-flash")
-_API_KEY = os.getenv("DASHSCOPE_API_KEY", "")
+from .parsing import parse_iso_date as _parse_date
 
 # 预警类型白名单（与规则层保持一致，防止 LLM 输出业务分类词）。
 _WARNING_TYPES = (
@@ -62,7 +52,7 @@ def extract_warnings_llm(
     返回：
         Warning 列表；调用失败或原文不含预警时返回空列表。
     """
-    if not _API_KEY or not body.strip():
+    if not has_dashscope_api_key() or not body.strip():
         return []
     prompt = _build_prompt(body, context_title, report_month, year)
     try:
@@ -178,17 +168,6 @@ def _to_warning(
     )
 
 
-def _parse_date(value) -> Optional[date]:
-    """把字符串解析为日期；非法或空返回 None。"""
-    if not value:
-        return None
-    text = str(value).strip()
-    try:
-        return date.fromisoformat(text[:10])
-    except ValueError:
-        return None
-
-
 def _to_int(value) -> Optional[int]:
     """把字符串/数字安全转为 int。"""
     if value is None or value == "":
@@ -199,23 +178,3 @@ def _to_int(value) -> Optional[int]:
         return None
 
 
-def _chat(messages: list[dict], temperature: float = 0.1) -> str:
-    """调用 DashScope OpenAI 兼容接口，返回助手文本。"""
-    resp = requests.post(
-        f"{_BASE_URL}/chat/completions",
-        headers={
-            "Authorization": f"Bearer {_API_KEY}",
-            "Content-Type": "application/json",
-        },
-        json={
-            "model": _CHAT_MODEL,
-            "messages": messages,
-            "temperature": temperature,
-            "max_tokens": 6000,
-            "response_format": {"type": "json_object"},
-        },
-        timeout=180,
-    )
-    resp.raise_for_status()
-    data = resp.json()
-    return data["choices"][0]["message"]["content"]

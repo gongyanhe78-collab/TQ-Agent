@@ -12,12 +12,13 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Any
 
 import psycopg
 
 from app.core.config import Settings
 from app.domain.models import CaseWarning, Warning
+
+from ._utils import clip_text as _clip
 
 
 def delete_warnings_by_source_pdf(settings: Settings, source_pdf: str) -> int:
@@ -187,7 +188,3 @@ def _effective_issue_time(warning: Warning) -> datetime:
             pass
     return datetime(2000, 1, 1)
 
-
-def _clip(value: Any, limit: int) -> Any:
-    """截断数据库定长字段，避免超长输入中断整批构建。"""
-    return value[:limit] if isinstance(value, str) and value else value

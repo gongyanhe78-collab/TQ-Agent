@@ -144,7 +144,7 @@ class FakeDataStore:
 
 def _query_terms(question: str) -> list[str]:
     """从问题文本中提取灾种关键词（与 matching.DISASTER_TERMS 对齐）。"""
-    from app.agents.smart_case_match.matching.matching import DISASTER_TERMS
+    from app.agents.smart_case_match.matching.normalize import DISASTER_TERMS
     return [term for term in DISASTER_TERMS if term and term in str(question or "")]
 
 

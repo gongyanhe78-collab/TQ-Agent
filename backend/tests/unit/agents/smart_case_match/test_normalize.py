@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
-from app.agents.smart_case_match.matching.matching import normalize_query
+from app.agents.smart_case_match.matching.normalize import normalize_query
 
 
 class TestNormalizeQuery(unittest.TestCase):

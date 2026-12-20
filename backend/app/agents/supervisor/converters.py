@@ -7,10 +7,10 @@
 
 from __future__ import annotations
 
-from datetime import date
 from typing import Any
 
 from app.agents.protocol import ResultMessage
+from app.domain.parsing import parse_iso_date as _parse_date
 from app.services.query.evidence import to_case_evidence
 
 
@@ -89,18 +89,6 @@ def _disaster_names(data: dict[str, Any]) -> list[dict[str, Any]]:
         if name:
             names.append(name)
     return [{"name": name} for name in names]
-
-
-def _parse_date(value: Any) -> date | None:
-    """把 ISO 日期字符串或 date 对象解析为 date。"""
-    if value is None:
-        return None
-    if isinstance(value, date):
-        return value
-    try:
-        return date.fromisoformat(str(value))
-    except ValueError:
-        return None
 
 
 def case_from_dict(data: dict[str, Any]) -> Any:

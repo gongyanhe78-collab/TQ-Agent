@@ -9,6 +9,8 @@ import psycopg
 from app.core.config import Settings
 from app.domain.models import ParsedCase
 
+from ._utils import clip_text as _clip
+
 
 def find_case_ids_by_source_pdf(settings: Settings, source_pdf: str) -> list[str]:
     """查询某个源 PDF 已存在的 case_id。"""
@@ -209,10 +211,6 @@ def _lookup_region(cursor, alias: str) -> int | None:
     row = cursor.fetchone()
     return int(row[0]) if row else None
 
-
-def _clip(value: str | None, limit: int) -> str | None:
-    """截断数据库定长字段，避免超长输入中断整批构建。"""
-    return value[:limit] if value else value
 
 def _backfill_year(value, year):
     """把指标日期年份回填为个例年份，避免 LLM 默认年份（如 2023）与个例不一致。

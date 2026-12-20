@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from datetime import date
-from typing import Optional
+from typing import Any, Optional
 
 from .chunking import build_text_chunks, metric_source_text, weather_facts_text
 from .metrics_parser import extract_metrics
@@ -23,6 +23,27 @@ _DAY_RANGE_RE = re.compile(
     r"([1-9]|[12]\d|3[01])\s*(?:日)?\s*(?:～|~|-|至)\s*([1-9]|[12]\d|3[01])\s*日"
 )
 _DAY_SINGLE_RE = re.compile(r"([1-9]|[12]\d|3[01])\s*日")
+
+
+def parse_iso_date(value: Any) -> date | None:
+    """把 ISO 日期字符串或 date 对象统一解析为 date。
+
+    参数说明：
+        value: 日期对象或 ISO 日期字符串，也兼容带时间部分的 ISO 文本。
+    返回：
+        date 对象；空值或无法解析时返回 None。
+    """
+    if not value:
+        return None
+    if isinstance(value, date):
+        return value
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        return date.fromisoformat(text[:10])
+    except ValueError:
+        return None
 
 
 def split_sections(text: str) -> list[tuple[str, str]]:

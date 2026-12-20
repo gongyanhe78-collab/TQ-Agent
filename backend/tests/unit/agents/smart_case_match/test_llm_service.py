@@ -8,7 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
 from app.agents.smart_case_match.llm.llm_service import SmartCaseLlmService
-from app.agents.smart_case_match.matching.matching import normalize_query
+from app.agents.smart_case_match.matching.normalize import normalize_query
 
 from .fakes import FakeChatClient, tool_call_response
 

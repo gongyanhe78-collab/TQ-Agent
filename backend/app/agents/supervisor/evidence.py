@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import date
 from typing import Any
 
+from app.domain.parsing import parse_iso_date as _parse_date
 from app.domain.taxonomy import SHANXI_CITIES
 from app.services.query.models import CaseEvidence, ChunkEvidence
 
@@ -73,24 +74,6 @@ def judge_evidence_sufficient(
             return False, f"命中的个例灾种 {covered_disasters} 未覆盖问题灾种 {disasters}"
 
     return True, "证据已覆盖问题关键槽位，可以进入合成"
-
-
-def _parse_date(value: Any) -> date | None:
-    """把 ISO 日期字符串或 date 对象统一为 date。
-
-    参数说明：
-        value: 意图槽位中的日期，可能是 ISO 字符串或 date。
-    返回：
-        date 对象；无法解析时返回 None。
-    """
-    if isinstance(value, date):
-        return value
-    if isinstance(value, str):
-        try:
-            return date.fromisoformat(value)
-        except ValueError:
-            return None
-    return None
 
 
 def _case_covers_date(case: CaseEvidence, target: date) -> bool:
