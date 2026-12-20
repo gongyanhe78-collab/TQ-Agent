@@ -31,6 +31,7 @@ class AuditRepository:
         target_id: str | None = None,
         detail: dict[str, Any] | None = None,
         request_id: str | None = None,
+        trace_id: str | None = None,
         ip: str | None = None,
         now: datetime | None = None,
     ) -> None:
@@ -48,6 +49,7 @@ class AuditRepository:
                         target_id=target_id,
                         detail=detail or {},
                         request_id=request_id,
+                        trace_id=trace_id,
                         ip=ip,
                         created_at=now or utc_now(),
                     )
@@ -102,6 +104,7 @@ class AuditRepository:
             "target_id": row.target_id,
             "detail": row.detail or {},
             "request_id": row.request_id,
+            "trace_id": row.trace_id,
             "ip": row.ip,
             "created_at": row.created_at.isoformat() if row.created_at else "",
         }

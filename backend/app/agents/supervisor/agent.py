@@ -67,6 +67,7 @@ from app.core.langfuse import (
     update_observation,
 )
 from app.observability.metrics import record_route
+from app.observability.context import context_scope
 from app.services.feedback.guidance import render_session_guidance
 from app.services.query.intent import (
     has_explicit_similar_semantics,
@@ -325,46 +326,54 @@ class SupervisorAgent(
             metadata={"entry": "api.query"},
         ) as root:
             attach_request_config(root)
-            try:
-                response = self._answer_impl(
-                    question, filters, top_k, on_event=on_event, on_delta=record_delta,
-                    memory_packet=memory_packet,
-                    cancel_event=cancel_event,
-                )
-            except Exception as exc:
-                if idempotency_claimed and idempotency_key:
-                    self.idempotency_registry.fail(
-                        idempotency_key,
-                        str(user_id),
-                        run_id=run_id,
-                        session_id=resolved_session_id,
-                        error=f"{type(exc).__name__}: {exc}",
+            # T09：把任务局部维度（agent_type/run_id/session_id/span_id）写入
+            # 观测上下文，日志与指标可据此按 Agent/运行/会话归因。
+            with context_scope(
+                agent_type="supervisor",
+                run_id=run_id,
+                session_id=resolved_session_id or "",
+                span_id=str(getattr(root, "id", "") or ""),
+            ):
+                try:
+                    response = self._answer_impl(
+                        question, filters, top_k, on_event=on_event, on_delta=record_delta,
+                        memory_packet=memory_packet,
+                        cancel_event=cancel_event,
                     )
-                update_observation(
-                    root,
-                    output={"error": f"{type(exc).__name__}: {exc}"},
-                    level="ERROR",
-                )
-                raise
-            else:
-                update_observation(root, output={
-                    "termination_reason": response.get("termination_reason"),
-                    "budget": response.get("budget"),
-                    "slots": response.get("slots"),
-                    "agent_runs": response.get("agent_runs"),
-                    "answer_length": len(response.get("answer") or ""),
-                    "route": response.get("route"),
-                })
-                # 打 trace 标签（列表页 Tags 列可见）。
-                tags = []
-                if response.get("route"):
-                    tags.append(f"route:{response['route']}")
-                if response.get("termination_reason"):
-                    tags.append(f"termination:{response['termination_reason']}")
-                if resolved_session_id:
-                    tags.append(f"session:{resolved_session_id}")
-                tags.append(f"user:{user_id}")
-                set_trace_tags(tags)
+                except Exception as exc:
+                    if idempotency_claimed and idempotency_key:
+                        self.idempotency_registry.fail(
+                            idempotency_key,
+                            str(user_id),
+                            run_id=run_id,
+                            session_id=resolved_session_id,
+                            error=f"{type(exc).__name__}: {exc}",
+                        )
+                    update_observation(
+                        root,
+                        output={"error": f"{type(exc).__name__}: {exc}"},
+                        level="ERROR",
+                    )
+                    raise
+                else:
+                    update_observation(root, output={
+                        "termination_reason": response.get("termination_reason"),
+                        "budget": response.get("budget"),
+                        "slots": response.get("slots"),
+                        "agent_runs": response.get("agent_runs"),
+                        "answer_length": len(response.get("answer") or ""),
+                        "route": response.get("route"),
+                    })
+                    # 打 trace 标签（列表页 Tags 列可见）。
+                    tags = []
+                    if response.get("route"):
+                        tags.append(f"route:{response['route']}")
+                    if response.get("termination_reason"):
+                        tags.append(f"termination:{response['termination_reason']}")
+                    if resolved_session_id:
+                        tags.append(f"session:{resolved_session_id}")
+                    tags.append(f"user:{user_id}")
+                    set_trace_tags(tags)
         if cancel_event is not None and cancel_event.is_set():
             response["termination_reason"] = "cancelled_by_client"
             response["partial"] = True

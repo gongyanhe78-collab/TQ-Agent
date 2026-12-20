@@ -63,6 +63,8 @@ class ServiceContainer:
     user_admin_repository: Any | None = None
     rate_limiter: Any | None = None
     cost_guard: Any | None = None
+    usage_repository: Any | None = None
+    quota_service: Any | None = None
     circuit_breaker: Any | None = None
     content_safety: Any | None = None
     prompt_registry: Any | None = None
@@ -256,6 +258,11 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
         daily_quota=resolved.token_quota_daily_per_user,
         over_limit_action=resolved.cost_over_limit_action,
     )
+    # T08：成本与配额可观测——用量明细落库与配额聚合服务。
+    from app.services.cost.usage_repository import UsageRepository
+    from app.services.cost.quota_service import QuotaService
+    usage_repository = UsageRepository(engine)
+    quota_service = QuotaService(cost_guard, repository=usage_repository)
     circuit_breaker = CircuitBreaker(
         fail_threshold=resolved.circuit_breaker_fail_threshold,
         open_seconds=resolved.circuit_breaker_open_seconds,
@@ -336,6 +343,8 @@ def build_container(settings: Settings | None = None) -> ServiceContainer:
         user_admin_repository=user_admin_repository,
         rate_limiter=rate_limiter,
         cost_guard=cost_guard,
+        usage_repository=usage_repository,
+        quota_service=quota_service,
         circuit_breaker=circuit_breaker,
         content_safety=content_safety,
         prompt_registry=prompt_registry,

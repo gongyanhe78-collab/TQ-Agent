@@ -7,7 +7,12 @@ from collections.abc import Iterator
 from functools import wraps
 from typing import TYPE_CHECKING, Any
 
-from app.observability.metrics import record_model_call
+from app.observability.metrics import (
+    record_model_call,
+    record_model_duration,
+    record_model_status,
+)
+from app.services.cost.collector import current_usage_collector
 
 if TYPE_CHECKING:
     from app.services.model_client.chat import DashScopeChatClient
@@ -85,22 +90,48 @@ def _extract_chat_result(payload: dict[str, Any]) -> tuple[str, list[Any], dict[
     return str(message.get("content") or ""), tool_calls, usage
 
 
-def _record_chat_metrics(usage: dict[str, Any] | None) -> None:
-    """把模型调用和可用 token 用量写入本地指标。"""
+def _record_chat_metrics(
+    usage: dict[str, Any] | None,
+    *,
+    model: str = "",
+    kind: str = "chat",
+    duration_seconds: float = 0.0,
+    status: str = "success",
+) -> None:
+    """记录模型调用指标、状态/耗时直方图并写入请求级用量采集器（T08）。"""
     values = usage or {}
-    record_model_call(
-        "chat",
-        input_tokens=int(
-            values.get("input_tokens")
-            or values.get("prompt_tokens")
-            or 0
-        ),
-        output_tokens=int(
-            values.get("output_tokens")
-            or values.get("completion_tokens")
-            or 0
-        ),
+    input_tokens = int(
+        values.get("input_tokens")
+        or values.get("prompt_tokens")
+        or 0
     )
+    output_tokens = int(
+        values.get("output_tokens")
+        or values.get("completion_tokens")
+        or 0
+    )
+    record_model_call(
+        kind,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+    )
+    record_model_status(kind, model, status)
+    record_model_duration(kind, model, duration_seconds)
+    collector = current_usage_collector()
+    if collector is not None:
+        collector.record(
+            model=model,
+            kind=kind,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            token_source=(
+                "provider"
+                if (input_tokens or output_tokens)
+                else "unknown"
+            ),
+            duration_seconds=duration_seconds,
+            status=status,
+        )
 
 
 def parse_sse_delta(raw_line: bytes | str) -> str:

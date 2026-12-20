@@ -372,6 +372,7 @@ class AuditLog(Base):
     target_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     detail: Mapped[dict[str, Any]] = mapped_column(json_type(), default=dict)
     request_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    trace_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
@@ -444,4 +445,58 @@ class EvalRun(Base):
     report: Mapped[dict[str, Any]] = mapped_column(json_type(), default=dict)
     report_json_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
     report_md_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class ModelUsageEvent(Base):
+    """T08 模型调用用量明细：真实 usage 或估算，供成本聚合与配额运营。
+
+    参数说明：
+        token_source: provider（模型返回真实 usage）/ estimate（字符估算）/
+            unknown（无任何来源）。
+        estimated_cost: 按定价配置估算的费用（元）。
+    """
+
+    __tablename__ = "model_usage_events"
+    __table_args__ = (
+        Index("idx_model_usage_user_created", "user_id", "created_at"),
+        Index("idx_model_usage_trace", "trace_id"),
+        Index("idx_model_usage_model_created", "model", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    event_id: Mapped[str] = mapped_column(String(36), unique=True)
+    user_id: Mapped[str] = mapped_column(String(36), index=True)
+    org_id: Mapped[str] = mapped_column(String(64), default="default", index=True)
+    session_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    run_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    trace_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    request_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    model: Mapped[str] = mapped_column(String(128))
+    kind: Mapped[str] = mapped_column(String(32), index=True)
+    token_source: Mapped[str] = mapped_column(String(16), index=True)
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    estimated_cost: Mapped[float] = mapped_column(Float, default=0.0)
+    duration_seconds: Mapped[float] = mapped_column(Float, default=0.0)
+    status: Mapped[str] = mapped_column(String(16), default="success")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class CostQuotaAlert(Base):
+    """T08 配额阈值告警：80%/100% 触发时留痕，供管理员成本看板展示。"""
+
+    __tablename__ = "cost_quota_alerts"
+    __table_args__ = (
+        Index("idx_cost_quota_alerts_created", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    alert_id: Mapped[str] = mapped_column(String(36), unique=True)
+    user_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    threshold: Mapped[int] = mapped_column(Integer)
+    action: Mapped[str] = mapped_column(String(32))
+    used_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    daily_quota: Mapped[int] = mapped_column(Integer, default=0)
+    detail: Mapped[dict[str, Any]] = mapped_column(json_type(), default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)

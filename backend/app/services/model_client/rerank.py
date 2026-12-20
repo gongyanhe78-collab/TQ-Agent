@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import replace
 from typing import Any
 
 import requests
 
 from app.core.config import Settings
-from app.observability.metrics import record_model_call
+from app.observability.metrics import (
+    record_model_call,
+    record_model_duration,
+    record_model_status,
+)
+from app.services.cost.collector import current_usage_collector
+from app.services.cost.token_estimator import estimate_tokens
 from app.services.query.models import ChunkEvidence
 
 
@@ -51,19 +58,50 @@ class DashScopeRerankClient:
         if not hits or top_n <= 0:
             return []
         documents = [self._document(hit) for hit in hits]
-        response = self.session.post(
-            str(self.settings.dashscope_rerank_endpoint),
-            headers=self._headers(),
-            json={
-                "model": self.settings.dashscope_rerank_model,
-                "input": {"query": question, "documents": documents},
-                "parameters": {"return_documents": False, "top_n": top_n},
-            },
-            timeout=self._timeout(),
-        )
-        self._raise_for_status(response)
-        ranked = self._parse_response(response.json(), hits, top_n)
+        started = time.perf_counter()
+        model = str(self.settings.dashscope_rerank_model)
+        try:
+            response = self.session.post(
+                str(self.settings.dashscope_rerank_endpoint),
+                headers=self._headers(),
+                json={
+                    "model": model,
+                    "input": {"query": question, "documents": documents},
+                    "parameters": {"return_documents": False, "top_n": top_n},
+                },
+                timeout=self._timeout(),
+            )
+            self._raise_for_status(response)
+            ranked = self._parse_response(response.json(), hits, top_n)
+        except Exception:
+            record_model_status("rerank", model, "error")
+            record_model_duration("rerank", model, time.perf_counter() - started)
+            collector = current_usage_collector()
+            if collector is not None:
+                collector.record(
+                    model=model,
+                    kind="rerank",
+                    input_tokens=estimate_tokens(question + "".join(documents)),
+                    output_tokens=0,
+                    token_source="estimate",
+                    duration_seconds=time.perf_counter() - started,
+                    status="error",
+                )
+            raise
         record_model_call("rerank")
+        record_model_status("rerank", model, "success")
+        record_model_duration("rerank", model, time.perf_counter() - started)
+        collector = current_usage_collector()
+        if collector is not None:
+            collector.record(
+                model=model,
+                kind="rerank",
+                input_tokens=estimate_tokens(question + "".join(documents)),
+                output_tokens=0,
+                token_source="estimate",
+                duration_seconds=time.perf_counter() - started,
+                status="success",
+            )
         return ranked
 
     @staticmethod

@@ -34,11 +34,16 @@ class ContextLogFilter(logging.Filter):
     """把请求关联字段注入日志记录。"""
 
     def filter(self, record: logging.LogRecord) -> bool:
-        """注入 request_id 等固定字段。"""
+        """注入 request_id、trace_id 等固定字段。"""
         context = current_context()
         record.request_id = context.request_id
         record.trace_id = context.trace_id
         record.user_id = context.user_id
+        record.org_id = context.org_id
+        record.agent_type = context.agent_type
+        record.route = context.route
+        record.stage = context.stage
+        record.span_id = context.span_id
         record.session_id = context.session_id
         record.run_id = context.run_id
         return True
@@ -58,6 +63,11 @@ class JsonContextFormatter(logging.Formatter):
             "request_id": sanitize_text(getattr(record, "request_id", context.request_id)),
             "trace_id": sanitize_text(getattr(record, "trace_id", context.trace_id)),
             "user_id": sanitize_text(getattr(record, "user_id", context.user_id)),
+            "org_id": sanitize_text(getattr(record, "org_id", context.org_id)),
+            "agent_type": sanitize_text(getattr(record, "agent_type", context.agent_type)),
+            "route": sanitize_text(getattr(record, "route", context.route)),
+            "stage": sanitize_text(getattr(record, "stage", context.stage)),
+            "span_id": sanitize_text(getattr(record, "span_id", context.span_id)),
             "session_id": sanitize_text(
                 getattr(record, "session_id", context.session_id)
             ),

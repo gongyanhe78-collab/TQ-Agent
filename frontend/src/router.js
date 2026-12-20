@@ -10,6 +10,7 @@ import AdminPrompts from "./views/admin/AdminPrompts.vue";
 import AdminEvalTrends from "./views/admin/AdminEvalTrends.vue";
 import AdminMonitor from "./views/admin/AdminMonitor.vue";
 import AdminConfigs from "./views/admin/AdminConfigs.vue";
+import AdminCost from "./views/admin/AdminCost.vue";
 import { isAdminUser } from "./components/auth/authStore";
 
 const router = createRouter({
@@ -31,6 +32,7 @@ const router = createRouter({
         { path: "evals", name: "admin-evals", component: AdminEvalTrends },
         { path: "monitor", name: "admin-monitor", component: AdminMonitor },
         { path: "configs", name: "admin-configs", component: AdminConfigs },
+        { path: "cost", name: "admin-cost", component: AdminCost },
       ],
     },
   ],

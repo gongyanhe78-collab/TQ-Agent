@@ -171,11 +171,22 @@ def logout(
 
 @router.get("/me")
 def me(user: CurrentUserDep, services: ServicesDep) -> dict:
-    """返回当前登录用户安全信息与今日 token 配额用量。"""
-    cost_guard = getattr(services, "cost_guard", None)
+    """返回当前登录用户安全信息与今日 token 配额用量（T08 额度卡片数据源）。"""
     quota_used = 0
     quota_limit = 0
-    if cost_guard is not None:
+    quota = None
+    quota_service = getattr(services, "quota_service", None)
+    if quota_service is not None:
+        quota = quota_service.quota_status(str(user.get("user_id") or "anonymous")).to_dict()
+        quota_used = int(quota.get("used_tokens") or 0)
+        quota_limit = int(quota.get("daily_quota") or 0)
+    elif getattr(services, "cost_guard", None) is not None:
+        cost_guard = services.cost_guard
         quota_used = cost_guard.usage_today(str(user.get("user_id") or ""))
         quota_limit = cost_guard.daily_quota
-    return {"user": user, "quota_used_today": quota_used, "quota_limit_daily": quota_limit}
+    return {
+        "user": user,
+        "quota_used_today": quota_used,
+        "quota_limit_daily": quota_limit,
+        "quota": quota,
+    }

@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 import requests
 
 from app.core.config import Settings
-from app.observability.metrics import record_model_call
+from app.observability.metrics import (
+    record_model_call,
+    record_model_duration,
+    record_model_status,
+)
+from app.services.cost.collector import current_usage_collector
+from app.services.cost.token_estimator import estimate_tokens
 
 
 class DashScopeEmbeddingClient:
@@ -65,22 +72,57 @@ class DashScopeEmbeddingClient:
         batch_size = max(1, self.settings.embedding_batch_size)
         for start in range(0, len(texts), batch_size):
             batch = texts[start : start + batch_size]
-            response = self.session.post(
-                endpoint,
-                headers=headers,
-                json={
-                    "model": self.settings.dashscope_embedding_model,
-                    "input": batch,
-                },
-                timeout=60,
-            )
-            if response.status_code != 200:
-                raise RuntimeError(
-                    f"Embedding 请求失败：HTTP {response.status_code} "
-                    f"{response.text[:200]}"
+            started = time.perf_counter()
+            model = self.settings.dashscope_embedding_model
+            try:
+                response = self.session.post(
+                    endpoint,
+                    headers=headers,
+                    json={
+                        "model": model,
+                        "input": batch,
+                    },
+                    timeout=60,
                 )
+                if response.status_code != 200:
+                    raise RuntimeError(
+                        f"Embedding 请求失败：HTTP {response.status_code} "
+                        f"{response.text[:200]}"
+                    )
+            except Exception:
+                record_model_status("embedding", model, "error")
+                record_model_duration("embedding", model, time.perf_counter() - started)
+                collector = current_usage_collector()
+                if collector is not None:
+                    collector.record(
+                        model=model,
+                        kind="embedding",
+                        input_tokens=estimate_tokens("".join(batch)),
+                        output_tokens=0,
+                        token_source="estimate",
+                        duration_seconds=time.perf_counter() - started,
+                        status="error",
+                    )
+                raise
             vectors.extend(_parse_embedding_response(response.json(), len(batch)))
-            record_model_call("embedding")
+            record_model_call(
+                "embedding",
+                input_tokens=estimate_tokens("".join(batch)),
+                output_tokens=0,
+            )
+            record_model_status("embedding", model, "success")
+            record_model_duration("embedding", model, time.perf_counter() - started)
+            collector = current_usage_collector()
+            if collector is not None:
+                collector.record(
+                    model=model,
+                    kind="embedding",
+                    input_tokens=estimate_tokens("".join(batch)),
+                    output_tokens=0,
+                    token_source="estimate",
+                    duration_seconds=time.perf_counter() - started,
+                    status="success",
+                )
 
         expected_dim = self.expected_dimension()
         for vector in vectors:

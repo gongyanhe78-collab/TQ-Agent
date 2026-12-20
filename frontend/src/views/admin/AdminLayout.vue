@@ -27,6 +27,9 @@
         <el-menu-item index="/admin/monitor">
           <el-icon><Monitor /></el-icon><span>监控看板</span>
         </el-menu-item>
+        <el-menu-item index="/admin/cost">
+          <el-icon><Money /></el-icon><span>成本看板</span>
+        </el-menu-item>
       </el-menu>
     </el-aside>
     <el-container class="admin-body">
@@ -53,6 +56,7 @@ import {
   Document,
   EditPen,
   Memo,
+  Money,
   Monitor,
   Setting,
   TrendCharts,

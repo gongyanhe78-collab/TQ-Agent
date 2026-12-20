@@ -142,6 +142,16 @@ export const logoutSession = async () => {
 
 export const fetchCurrentUser = async () => authFetch("/auth/me");
 
+// ---------- 成本与配额可观测接口（T08） ----------
+// 当前用户剩余额度 / 今日消耗 / 近 7 日用量趋势（额度卡片数据源）。
+export const fetchMyUsage = async () => authFetch("/me/usage");
+
+// 管理员成本看板：按日期/模型/Agent/组织聚合成本明细与最近配额告警。
+export const fetchAdminCost = async ({ groupBy = "date", days = 7 } = {}) => {
+  const params = new URLSearchParams({ group_by: groupBy, days: String(days) });
+  return authFetch(`/admin/cost?${params.toString()}`);
+};
+
 // ---------- 会话接口（P2） ----------
 export const listSessions = async () => authFetch("/sessions");
 

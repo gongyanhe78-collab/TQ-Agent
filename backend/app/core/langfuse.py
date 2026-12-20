@@ -24,6 +24,7 @@ from datetime import date, datetime
 from pydantic import BaseModel
 
 from app.core.config import Settings
+from app.observability.context import set_trace_id
 
 # 进程级 Langfuse 客户端与启用标志（首次 get_langfuse(settings) 时初始化）。
 _client: Any | None = None
@@ -162,6 +163,9 @@ def root_trace_scope(
         metadata=trace_metadata,
     ) as obs:
         _set_obs_ctx(obs)
+        # 回写真实 Trace ID：SDK 根节点由内部生成 trace_id，写入请求共享状态，
+        # 供日志、审计、成本归因与子任务统一关联（metadata.request_id 仍保留兼容）。
+        set_trace_id(str(getattr(obs, "trace_id", "") or ""))
         try:
             yield obs
         finally:

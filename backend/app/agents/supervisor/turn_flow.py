@@ -6,6 +6,7 @@ import logging
 from typing import Any
 
 from app.agents.supervisor.compact import _case_ref_dict
+from app.observability.context import current_context
 from app.observability.metrics import record_route
 
 LOGGER = logging.getLogger("uvicorn.error")
@@ -250,7 +251,9 @@ class TurnFlowMixin:
             agent_type="supervisor",
             question=question,
             answer=response.get("answer") or "",
-            trace_id=request_id or None,
+            # T09：优先使用 Langfuse 真实 Trace ID（根 observation 回写），
+            # 未启用埋点时回退到请求贯穿 ID。
+            trace_id=current_context().trace_id or request_id or None,
             evidence=evidence,
             metadata=metadata,
             status=status,

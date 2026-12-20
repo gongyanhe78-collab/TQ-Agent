@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Iterator
 from typing import Any
 
@@ -26,6 +27,7 @@ from app.services.model_client.chat_parsing import (
     parse_sse_delta,
 )
 from app.observability.metrics import record_model_variant
+from app.services.cost.collector import current_usage_collector
 
 
 # 开放域联网搜索的系统提示：不携带本地知识库上下文，基于联网结果客观回答。
@@ -59,6 +61,23 @@ class DashScopeChatClient:
         self.settings = settings
         self.session = session or requests.Session()
         self.breaker = breaker
+
+    def _record_call_metrics(
+        self,
+        usage: dict[str, Any],
+        model: str,
+        kind: str,
+        started: float,
+        status: str = "success",
+    ) -> None:
+        """记录一次模型调用的用量/状态/耗时（真实 usage 优先，缺失时兜底估算）。"""
+        _record_chat_metrics(
+            usage,
+            model=model,
+            kind=kind,
+            duration_seconds=max(0.0, time.perf_counter() - started),
+            status=status,
+        )
 
     def is_available(self) -> bool:
         """是否已配置云端聊天模型访问凭据。"""
@@ -123,21 +142,29 @@ class DashScopeChatClient:
             },
         ) as gen:
             attach_request_config(gen)
-            response = self.session.post(
-                self._endpoint(),
-                headers=self._headers(),
-                json={
-                    "model": self._resolve_chat_model(),
-                    "temperature": 0.1,
-                    "messages": self._messages(question, system_prompt, context_blocks),
-                    "enable_thinking": False,
-                },
-                timeout=self._timeout(),
-            )
-            self._raise_for_status(response)
+            started = time.perf_counter()
+            try:
+                response = self.session.post(
+                    self._endpoint(),
+                    headers=self._headers(),
+                    json={
+                        "model": self._resolve_chat_model(),
+                        "temperature": 0.1,
+                        "messages": self._messages(question, system_prompt, context_blocks),
+                        "enable_thinking": False,
+                    },
+                    timeout=self._timeout(),
+                )
+                self._raise_for_status(response)
+            except Exception:
+                self._record_call_metrics(
+                    {}, self._resolve_chat_model(), "chat", started, status="error"
+                )
+                raise
             record_model_variant("chat", self._resolve_chat_model())
             payload = response.json()
             usage = payload.get("usage") or {}
+            self._record_call_metrics(usage, self._resolve_chat_model(), "chat", started)
             choices = payload.get("choices") or []
             if not choices:
                 update_observation(gen, output={"content": ""}, usage_details=usage)
@@ -182,10 +209,35 @@ class DashScopeChatClient:
         ) as response:
             record_model_variant("chat", self._resolve_chat_model())
             self._raise_for_status(response)
-            for raw_line in response.iter_lines():
-                delta = parse_sse_delta(raw_line)
-                if delta:
-                    yield delta
+            started = time.perf_counter()
+            output_parts: list[str] = []
+            try:
+                for raw_line in response.iter_lines():
+                    delta = parse_sse_delta(raw_line)
+                    if delta:
+                        output_parts.append(delta)
+                        yield delta
+            except Exception:
+                collector = current_usage_collector()
+                if collector is not None:
+                    collector.record_text_estimate(
+                        model=self._resolve_chat_model(),
+                        kind="chat",
+                        question=question,
+                        answer="",
+                        status="error",
+                        duration_seconds=max(0.0, time.perf_counter() - started),
+                    )
+                raise
+            collector = current_usage_collector()
+            if collector is not None:
+                collector.record_text_estimate(
+                    model=self._resolve_chat_model(),
+                    kind="chat",
+                    question=question,
+                    answer="".join(output_parts),
+                    duration_seconds=max(0.0, time.perf_counter() - started),
+                )
 
 
     @_breaker_track_stream
@@ -230,14 +282,19 @@ class DashScopeChatClient:
             stream=True,
         ) as response:
             self._raise_for_status(response)
+            started = time.perf_counter()
             usage: dict[str, Any] = {}
-            for raw_line in response.iter_lines():
-                chunk = parse_sse_chunk(raw_line)
-                if chunk is not None:
-                    if chunk.get("usage"):
-                        usage = dict(chunk.get("usage") or {})
-                    yield chunk
-            _record_chat_metrics(usage)
+            try:
+                for raw_line in response.iter_lines():
+                    chunk = parse_sse_chunk(raw_line)
+                    if chunk is not None:
+                        if chunk.get("usage"):
+                            usage = dict(chunk.get("usage") or {})
+                        yield chunk
+            except Exception:
+                self._record_call_metrics(usage, resolved_model, role, started, status="error")
+                raise
+            self._record_call_metrics(usage, resolved_model, role, started)
 
     @_breaker_track
     def answer_general(
@@ -325,10 +382,35 @@ class DashScopeChatClient:
             stream=True,
         ) as response:
             self._raise_for_status(response)
-            for raw_line in response.iter_lines():
-                delta = parse_sse_delta(raw_line)
-                if delta:
-                    yield delta
+            started = time.perf_counter()
+            output_parts: list[str] = []
+            try:
+                for raw_line in response.iter_lines():
+                    delta = parse_sse_delta(raw_line)
+                    if delta:
+                        output_parts.append(delta)
+                        yield delta
+            except Exception:
+                collector = current_usage_collector()
+                if collector is not None:
+                    collector.record_text_estimate(
+                        model=resolved_model,
+                        kind="chat",
+                        question=question,
+                        answer="",
+                        status="error",
+                        duration_seconds=max(0.0, time.perf_counter() - started),
+                    )
+                raise
+            collector = current_usage_collector()
+            if collector is not None:
+                collector.record_text_estimate(
+                    model=resolved_model,
+                    kind="chat",
+                    question=question,
+                    answer="".join(output_parts),
+                    duration_seconds=max(0.0, time.perf_counter() - started),
+                )
 
     @_breaker_track
     def chat(
@@ -375,9 +457,14 @@ class DashScopeChatClient:
         # A 路线激活期间（Deep Agents 图内由 LangChain callback 自动记录该次
         # LLM 调用），跳过手动埋点，避免同一 generation 被记录两次。
         if a_route_is_active():
-            payload = self._request_chat(body)
+            started = time.perf_counter()
+            try:
+                payload = self._request_chat(body)
+            except Exception:
+                self._record_call_metrics({}, resolved_model, role, started, status="error")
+                raise
             content, tool_calls, usage = _extract_chat_result(payload)
-            _record_chat_metrics(usage)
+            self._record_call_metrics(usage, resolved_model, role, started)
             return {"content": content, "tool_calls": tool_calls, "usage": usage}
         with child_trace_scope(
             name="chat.function_call",
@@ -405,9 +492,14 @@ class DashScopeChatClient:
                 ],
             },
         ) as gen:
-            payload = self._request_chat(body)
+            started = time.perf_counter()
+            try:
+                payload = self._request_chat(body)
+            except Exception:
+                self._record_call_metrics({}, resolved_model, role, started, status="error")
+                raise
             content, tool_calls, usage = _extract_chat_result(payload)
-            _record_chat_metrics(usage)
+            self._record_call_metrics(usage, resolved_model, role, started)
             update_observation(gen, output={
                 "content_length": len(content),
                 # P2：记录模型响应正文全文（截断保护），便于查看生成结果。
@@ -472,14 +564,29 @@ class DashScopeChatClient:
                 {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
             ],
         }
-        response = self.session.post(
-            self._endpoint(),
-            headers=self._headers(),
-            json=body,
-            timeout=(min(3.0, timeout_seconds), max(timeout_seconds, 3.0)),
-        )
-        self._raise_for_status(response)
-        content, _tool_calls, _usage = _extract_chat_result(response.json())
+        started = time.perf_counter()
+        try:
+            response = self.session.post(
+                self._endpoint(),
+                headers=self._headers(),
+                json=body,
+                timeout=(min(3.0, timeout_seconds), max(timeout_seconds, 3.0)),
+            )
+            self._raise_for_status(response)
+        except Exception:
+            collector = current_usage_collector()
+            if collector is not None:
+                collector.record_text_estimate(
+                    model=self._resolve_chat_model(),
+                    kind="chat",
+                    question="",
+                    answer="",
+                    status="error",
+                    duration_seconds=max(0.0, time.perf_counter() - started),
+                )
+            raise
+        content, _tool_calls, usage = _extract_chat_result(response.json())
+        self._record_call_metrics(usage, self._resolve_chat_model(), "chat", started)
         return content or ""
 
 

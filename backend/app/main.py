@@ -22,10 +22,11 @@ from app.api.routes.admin import router as admin_router
 from app.api.routes.prompts import router as prompts_router
 from app.api.routes.admin_metrics import router as admin_metrics_router
 from app.api.routes.admin_configs import router as admin_configs_router
+from app.api.routes.usage import router as usage_router
 from app.agents.smart_case_match.router import router as smart_case_match_router
 from app.core.config import Settings
 from app.core.langfuse import get_langfuse, set_request_id
-from app.observability.context import set_request_context
+from app.observability.context import bind_request_context, reset_request_context
 from app.observability.logging import configure_logging
 from app.observability.metrics import render_metrics
 from app.observability.middleware import metrics_middleware
@@ -94,25 +95,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(prompts_router)
     app.include_router(admin_metrics_router)
     app.include_router(admin_configs_router)
+    app.include_router(usage_router)
 
     @app.middleware("http")
     async def trace_middleware(
         request: Request,
         call_next: Callable[[Request], Awaitable[Response]],
     ) -> Response:
-        """生成/透传 X-Request-Id，注入 Langfuse 请求贯穿上下文。
+        """生成/透传 X-Request-Id，注入请求观测上下文（T09 统一标识）。
 
         参数说明：
             request: 进入的 HTTP 请求。
             call_next: 后续处理链。
         返回：
-            处理后的响应；响应头回写 X-Request-Id。
+           处理后的响应；响应头回写 X-Request-Id。
         """
         request_id = request.headers.get("x-request-id") or uuid.uuid4().hex
         request.state.request_id = request_id
         set_request_id(request_id)
-        set_request_context(request_id=request_id, trace_id=request_id)
-        response = await call_next(request)
+        # 绑定请求级共享状态；真实 Langfuse Trace ID 由根 observation 创建后回写。
+        token = bind_request_context(request_id)
+        try:
+            response = await call_next(request)
+        finally:
+            reset_request_context(token)
         response.headers["X-Request-Id"] = request_id
         return response
 

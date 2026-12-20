@@ -19,6 +19,7 @@
         @memories="memoryDialogVisible = true"
         @admin="handleAdmin"
       />
+      <QuotaCard class="quota-card" />
       <ChatPanel
         :messages="displayMessages"
         :loading="queryLoading"
@@ -41,6 +42,7 @@ import ChatPanel from "../components/ChatPanel.vue";
 import SessionList from "../components/SessionList.vue";
 import LoginScreen from "../components/auth/LoginScreen.vue";
 import UserMenu from "../components/auth/UserMenu.vue";
+import QuotaCard from "../components/QuotaCard.vue";
 import router from "../router";
 import MemoryManager from "../components/MemoryManager.vue";
 import { useAuthSession } from "../components/auth/useAuthSession";
@@ -535,6 +537,19 @@ defineExpose({ abortActiveStream });
   right: 18px;
   top: 12px;
   z-index: 20;
+}
+
+.quota-card {
+  position: absolute;
+  right: 190px;
+  top: 12px;
+  z-index: 20;
+}
+
+@media (max-width: 760px) {
+  .quota-card {
+    display: none;
+  }
 }
 
 </style>
