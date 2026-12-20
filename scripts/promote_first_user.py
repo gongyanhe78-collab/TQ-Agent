@@ -16,9 +16,9 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "backend"))
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from app.core.config import Settings
-from app.db.base import create_db_engine
-from app.db.audit_repository import UserAdminRepository
+from app.core.config import Settings  # noqa: E402 - sys.path 初始化后导入
+from app.db.base import create_db_engine  # noqa: E402 - sys.path 初始化后导入
+from app.db.audit_repository import UserAdminRepository  # noqa: E402 - sys.path 初始化后导入
 
 
 def main() -> int:
@@ -35,7 +35,7 @@ def main() -> int:
         print("当前没有用户，请先注册一个账号。")
         return 1
     first = users["items"][0]
-    result = repo.update_role(first["user_id"], args.role)
+    repo.update_role(first["user_id"], args.role)
     print(f"已将首个用户 {first['username']}（{first['user_id']}）提升为 {args.role}。")
     return 0
 

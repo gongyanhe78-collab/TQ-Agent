@@ -10,10 +10,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from app.services.profile_extractor import (
-    ProfileExtractionResult,
-    ProfileExtractor,
-)
+from app.services.profile_extractor import ProfileExtractor
 
 
 class _FakeChatClient:

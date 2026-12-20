@@ -18,6 +18,10 @@ from app.api.dependencies import (
     SessionStoreDep,
 )
 from app.api.schemas.sessions import SessionTitleRequest
+from app.api.routes.message_actions import router as message_actions_router
+from app.api.routes.reports import reports_router
+from app.api.routes.shares import router as share_actions_router
+from app.api.routes.shares import share_router
 
 LOGGER = logging.getLogger("uvicorn.error")
 
@@ -170,11 +174,6 @@ def get_agent_run(session_id: str, run_id: str, store: SessionStoreDep) -> dict:
 
 
 # 子路由汇聚到会话路由，保持 /api/sessions 下既有 URL 与导入方式不变。
-from app.api.routes.message_actions import router as message_actions_router
-from app.api.routes.reports import reports_router
-from app.api.routes.shares import router as share_actions_router
-from app.api.routes.shares import share_router
-
 router.include_router(message_actions_router)
 router.include_router(share_actions_router)
 

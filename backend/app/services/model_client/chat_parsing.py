@@ -5,9 +5,12 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator
 from functools import wraps
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.observability.metrics import record_model_call
+
+if TYPE_CHECKING:
+    from app.services.model_client.chat import DashScopeChatClient
 
 
 def _breaker_track(fn: Any) -> Any:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import unittest
 
 from evals.metrics.answer import (
@@ -136,6 +137,9 @@ class TestRagasMetrics(unittest.TestCase):
     def test_run_ragas_answer_metrics_mocked(self) -> None:
         """mock ragas evaluate 后应正确聚合平均分与样本数。"""
         import unittest.mock as mock
+
+        if importlib.util.find_spec("ragas") is None:
+            self.skipTest("ragas 未安装，跳过 Ragas 评测用例")
 
         import ragas
 

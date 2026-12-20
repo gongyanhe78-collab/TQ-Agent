@@ -55,7 +55,7 @@ class AdminEvalTrendsRoutesTestCase(unittest.TestCase):
 
     def _client(self, user: dict, project_root: Path) -> TestClient:
         """构造带 admin 路由与假容器的测试客户端。"""
-        settings = Settings.from_env()
+        Settings.from_env()
         services = SimpleNamespace(
             settings=SimpleNamespace(project_root=project_root),
             auth_service=_FakeAuthService(user),

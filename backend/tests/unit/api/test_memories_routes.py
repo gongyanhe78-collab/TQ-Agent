@@ -244,7 +244,7 @@ class TestExtractSessionRoute(unittest.TestCase):
         client = _build_app()
         _register(client, "dave")
         _register(client, "erin")
-        dave_headers = _auth_headers(client, "dave")
+        _auth_headers(client, "dave")
         dave_id = str(AuthRepository(_TEST_ENGINE["engine"]).get_user_by_username("dave")["user_id"])
         store = SqlAlchemySessionStore(_TEST_ENGINE["engine"], dave_id)
         session = store.create_session(title="dave 会话")

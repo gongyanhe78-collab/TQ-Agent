@@ -6,8 +6,6 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
-LOGGER = logging.getLogger("uvicorn.error")
-
 from app.core.config import Settings
 from app.services.model_client.chat import DashScopeChatClient
 from app.services.model_client.embedding import DashScopeEmbeddingClient
@@ -15,6 +13,8 @@ from app.services.model_client.rerank import DashScopeRerankClient
 from app.services.query.qa import QuestionAnswerAgent
 from app.services.query.retrieval import QueryRetrievalService
 from app.services.vector.hybrid import MilvusHybridRetriever
+
+LOGGER = logging.getLogger("uvicorn.error")
 
 
 @dataclass(frozen=True)

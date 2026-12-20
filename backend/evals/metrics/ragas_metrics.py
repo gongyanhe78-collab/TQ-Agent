@@ -124,9 +124,9 @@ def run_ragas_answer_metrics(
         缺少依赖、无可用样例或评判调用失败时返回空字典（不阻塞评测）。
     """
     try:
-        from langchain_core.embeddings import Embeddings
+        from langchain_core.embeddings import Embeddings  # noqa: F401 - 依赖可用性探测
         from langchain_openai import ChatOpenAI
-        from openai import OpenAI
+        from openai import OpenAI  # noqa: F401 - 依赖可用性探测
         from ragas import EvaluationDataset, RunConfig, evaluate
         from ragas.embeddings.base import LangchainEmbeddingsWrapper
         from ragas.metrics import answer_relevancy, faithfulness
