@@ -16,7 +16,6 @@ from app.observability.context import (
     capture_context,
     context_scope,
     current_context,
-    request_state,
     reset_request_context,
     run_in_context,
     set_request_context,

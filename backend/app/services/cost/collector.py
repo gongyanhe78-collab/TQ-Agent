@@ -5,7 +5,6 @@ from __future__ import annotations
 import threading
 from contextvars import ContextVar, Token
 from datetime import datetime
-from typing import Any
 from uuid import uuid4
 
 from app.observability.context import current_context
